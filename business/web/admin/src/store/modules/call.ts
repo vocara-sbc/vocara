@@ -87,6 +87,34 @@ declare global {
   }
 }
 
+type PhoneBarSDK = NonNullable<Window['VocaraPhoneBar']>
+let phoneBarSdkPromise: Promise<PhoneBarSDK | null> | null = null
+let phoneBarSdkAttempts = 0
+
+/** Load the same-origin SDK if the blocking script in index.html failed or was cached incorrectly. */
+function loadPhoneBarSDK(): Promise<PhoneBarSDK | null> {
+  if (window.VocaraPhoneBar) return Promise.resolve(window.VocaraPhoneBar)
+  if (phoneBarSdkPromise) return phoneBarSdkPromise
+
+  phoneBarSdkAttempts += 1
+  const src = `/phonebar/vocara-phonebar.js?init=${phoneBarSdkAttempts}`
+  phoneBarSdkPromise = new Promise<PhoneBarSDK | null>((resolve) => {
+    const script = document.createElement('script')
+    script.src = src
+    script.async = true
+    script.onload = () => resolve(window.VocaraPhoneBar || null)
+    script.onerror = () => resolve(null)
+    document.head.appendChild(script)
+  })
+  const loading = phoneBarSdkPromise.then((sdk) => {
+    // Allow the explicit retry button to append a fresh script after a failure.
+    if (!sdk) phoneBarSdkPromise = null
+    return sdk
+  })
+  phoneBarSdkPromise = loading
+  return loading
+}
+
 // 座席话务工作状态
 export type AgentWorkStatus = 'offline' | 'checked' | 'ready' | 'busy' | 'wrapup'
 
@@ -134,6 +162,12 @@ export const useCallStore = defineStore('call', () => {
 
   // 当前登录账号绑定的分机；未绑定分机时为 null，电话条据此决定是否显示
   const myDn = ref<MyDnInfo | null>(null)
+  const myDnStatus = ref<'loading' | 'bound' | 'unbound' | 'error'>('loading')
+  const myDnError = ref('')
+  const sdkError = ref(false)
+  let myDnRequest: Promise<MyDnInfo | null> | null = null
+  let myDnRequestSeq = 0
+  let initializingBar = false
 
   // 退出登录（token 清空）时销毁电话条并复位会话级状态，避免跨账号状态残留
   watch(
@@ -270,8 +304,19 @@ export const useCallStore = defineStore('call', () => {
         content: `主叫 ${data.caller_num || '未知'}（WS 事件兜底，SIP 通道未振铃请检查软电话注册）`,
         duration: 4000,
       })
+      // 即使 SIP INVITE 尚未到达，也要让坐席听到来电提示；SIP 已建卡时
+      // 上面的 currentCall 判断会直接返回，因此不会重复响铃。
+      playRing()
+      requestNotificationPermission()
+    }
+    if (evt === 'call.answered' || evt === 'call.bridged') {
+      stopRing()
+      if (currentCall.value && !currentCall.value.callUuid.startsWith('sip-')) {
+        currentCall.value = { ...currentCall.value, status: 'talking', answerTime: Date.now() }
+      }
     }
     if (evt === 'call.hangup' || evt === 'call.abandoned') {
+      stopRing()
       // 仅清理 WS 兜底创建的卡；SIP 卡（callUuid=sip-*）由 SIP 路径自行清理
       if (
         currentCall.value &&
@@ -416,8 +461,9 @@ export const useCallStore = defineStore('call', () => {
   }
 
   /** 创建离线态电话条：不连接 WS/SIP，仅渲染"签入"入口（SIP 配置随实例就绪，签入时同实例 connect 无闪烁） */
-  function ensureOfflineBar() {
-    if (!barContainer) return
+  async function ensureOfflineBar() {
+    const container = barContainer
+    if (!container || initializingBar) return
     // SDK 单例的 UI DOM 可能随容器卸载而脱离文档（组件重建/HMR）：
     // 此时销毁实例重建，否则电话条不可见
     if (bar) {
@@ -426,23 +472,45 @@ export const useCallStore = defineStore('call', () => {
       destroyBar()
     }
     const userStore = useUserStore()
-    const extension = userStore.userInfo?.username || ''
-    const sdk = window.VocaraPhoneBar
-    if (!userStore.token || !extension || !sdk) return
+    if (!userStore.token) return
 
-    const env = (import.meta as any).env
-    const wsBase = String(env.VITE_PUSH_WS_URL || '/ws').replace(/\/$/, '')
-    buildSipConfig(extension).then((sip) => {
-      // 使用统一回调工厂：保证离线实例 connect 复用后也有完整通话回调
+    initializingBar = true
+    sdkError.value = false
+    try {
+      // Wait for the binding lookup before requiring a username. Some historical
+      // sessions have an empty userInfo.username but a valid tb_dn row.
+      const [sdk] = await Promise.all([loadPhoneBarSDK(), loadMyDn()])
+      if (!sdk) {
+        sdkError.value = true
+        console.error('[callStore] 电话条 SDK 未加载：/phonebar/vocara-phonebar.js')
+        return
+      }
+      // 异步加载期间可能已退出登录或电话条组件已因确认未绑定而卸载。
+      if (barContainer !== container || !userStore.token) return
+      const extension = myDn.value?.dn_num || userStore.userInfo?.username || ''
+      if (!extension) return
+      const sip = await buildSipConfig(extension)
+      if (barContainer !== container || !userStore.token) return
       bar = sdk.init({
-        container: barContainer,
-        wsUrl: `${wsBase}/agent`,
+        container,
+        wsUrl: `${String((import.meta as any).env.VITE_PUSH_WS_URL || '/ws').replace(/\/$/, '')}/agent`,
         token: userStore.token,
         extension,
         sip,
         ...buildPhoneBarHandlers(extension),
       })
-    })
+    } catch (e) {
+      sdkError.value = true
+      console.error('[callStore] 初始化电话条失败:', e)
+    } finally {
+      initializingBar = false
+    }
+  }
+
+  /** 用户点击加载失败提示时重新加载 SDK 并初始化。 */
+  function retryPhoneBarSdk() {
+    sdkError.value = false
+    void ensureOfflineBar()
   }
 
   /** SDK 状态（大写，如 OFFLINE/CHECKED/READY/BUSY/WRAPUP）映射为本地工作状态 */
@@ -485,15 +553,35 @@ export const useCallStore = defineStore('call', () => {
 
   // ===== 座席话务状态（SDK 连接即签入）=====
 
-  /** 拉取当前账号绑定分机并缓存；未绑定或接口失败时返回 null */
-  async function loadMyDn(): Promise<MyDnInfo | null> {
-    try {
-      const dn = await getMyDnApi()
-      myDn.value = dn || null
-    } catch {
-      myDn.value = null
-    }
-    return myDn.value
+  /** 拉取当前账号绑定分机；多个初始化调用共享同一请求，异常不再被静默当成未绑定。 */
+  function loadMyDn(): Promise<MyDnInfo | null> {
+    if (myDnRequest) return myDnRequest
+
+    const userStore = useUserStore()
+    const tokenAtRequest = userStore.token
+    const requestSeq = ++myDnRequestSeq
+    const request = (async () => {
+      try {
+        const dn = await getMyDnApi()
+        // 退出、切换账号或已有更新请求后的旧响应不能写入新账号状态。
+        if (userStore.token === tokenAtRequest && requestSeq === myDnRequestSeq) {
+          myDn.value = dn || null
+          myDnStatus.value = dn ? 'bound' : 'unbound'
+          myDnError.value = ''
+        }
+      } catch (e) {
+        if (userStore.token === tokenAtRequest && requestSeq === myDnRequestSeq) {
+          myDnStatus.value = 'error'
+          myDnError.value = e instanceof Error ? e.message : '获取分机绑定失败'
+          console.warn('[callStore] 获取当前坐席分机失败，保留电话条入口:', e)
+        }
+      } finally {
+        if (requestSeq === myDnRequestSeq) myDnRequest = null
+      }
+      return myDn.value
+    })()
+    myDnRequest = request
+    return request
   }
 
   /** 构建 SIP 软电话配置（WS 地址 + 注册凭据）；无 SIP 地址配置时返回 undefined */
@@ -630,6 +718,12 @@ export const useCallStore = defineStore('call', () => {
     agentAuth.value = null
     workStatus.value = 'offline'
     myDn.value = null
+    myDnStatus.value = 'loading'
+    myDnError.value = ''
+    sdkError.value = false
+    // 使尚未返回的旧账号请求失效；token 校验还会阻止其写入新会话。
+    myDnRequestSeq += 1
+    myDnRequest = null
   }
 
   // ===== 通话操作（委托 SDK 实例方法）=====
@@ -757,6 +851,9 @@ export const useCallStore = defineStore('call', () => {
     workStatus,
     agentAuth,
     myDn,
+    myDnStatus,
+    myDnError,
+    sdkError,
     sipRegistered,
     // 计算属性
     callStatus,
@@ -772,6 +869,7 @@ export const useCallStore = defineStore('call', () => {
     formattedDuration,
     // SDK 挂载
     setPhoneBarContainer,
+    retryPhoneBarSdk,
     destroyAdapter,
     // 我的分机
     loadMyDn,

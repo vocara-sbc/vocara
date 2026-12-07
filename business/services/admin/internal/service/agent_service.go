@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
@@ -13,7 +14,9 @@ import (
 	"vocara/admin/internal/model"
 	"vocara/admin/internal/repository"
 	"vocara/pkg/errors"
+	"vocara/pkg/eventbus"
 	"vocara/pkg/logger"
+	pkgredis "vocara/pkg/redis"
 	"vocara/pkg/utils"
 
 	"go.uber.org/zap"
@@ -46,17 +49,17 @@ var (
 
 // AgentSaveDTO contains an agent creation request.
 type AgentSaveDTO struct {
-	AgentNumber  string `json:"agent_number"`
-	AgentName string `json:"agent_name"`
-	Password  string `json:"password"`
-	Mobile    string `json:"mobile"`
-	Email     string `json:"email"`
-	Gender    int    `json:"gender"`
-	DN        string `json:"dn"`
-	Role      string `json:"role"`
-	Status    int    `json:"status"`
-	OrgID     uint64 `json:"org_id"`
-	Remark    string `json:"remark"`
+	AgentNumber string `json:"agent_number"`
+	AgentName   string `json:"agent_name"`
+	Password    string `json:"password"`
+	Mobile      string `json:"mobile"`
+	Email       string `json:"email"`
+	Gender      int    `json:"gender"`
+	DN          string `json:"dn"`
+	Role        string `json:"role"`
+	Status      int    `json:"status"`
+	OrgID       uint64 `json:"org_id"`
+	Remark      string `json:"remark"`
 }
 
 // AgentUpdateDTO contains an agent update request.
@@ -153,18 +156,18 @@ func (s *AgentService) Create(ctx context.Context, tenantID uint64, dto *AgentSa
 		BaseModel: model.BaseModel{
 			TenantID: tenantID,
 		},
-		AgentNumber:  dto.AgentNumber,
-		AgentName: dto.AgentName,
-		Password:  hashedPassword,
-		Mobile:    dto.Mobile,
-		Email:     dto.Email,
-		Gender:    dto.Gender,
-		DN:        dto.DN,
-		Role:      dto.Role,
-		Status:    dto.Status,
-		OrgID:     dto.OrgID,
-		Remark:    dto.Remark,
-		WorkStatus: 0,
+		AgentNumber: dto.AgentNumber,
+		AgentName:   dto.AgentName,
+		Password:    hashedPassword,
+		Mobile:      dto.Mobile,
+		Email:       dto.Email,
+		Gender:      dto.Gender,
+		DN:          dto.DN,
+		Role:        dto.Role,
+		Status:      dto.Status,
+		OrgID:       dto.OrgID,
+		Remark:      dto.Remark,
+		WorkStatus:  0,
 	}
 
 	if agent.Role == "" {
@@ -364,67 +367,103 @@ type AgentSkillAssignDTO struct {
 }
 
 type SkillAssignItem struct {
-	SkillGroupID    uint64 `json:"skill_id"`
-	SkillLevel int    `json:"skill_level"`
+	SkillGroupID uint64 `json:"skill_id"`
+	SkillLevel   int    `json:"skill_level"`
 }
 
-// AssignSkills assigns skill groups to an agent.
+// normalizeSkillAssignItems validates skill IDs, removes duplicates, and applies the default level.
+func normalizeSkillAssignItems(items []SkillAssignItem) ([]SkillAssignItem, error) {
+	normalized := make([]SkillAssignItem, 0, len(items))
+	seen := make(map[uint64]struct{}, len(items))
+	for _, item := range items {
+		if item.SkillGroupID == 0 {
+			return nil, errors.ErrParamInvalid.WithDetail("技能组ID不能为空")
+		}
+		if _, exists := seen[item.SkillGroupID]; exists {
+			continue
+		}
+		seen[item.SkillGroupID] = struct{}{}
+		if item.SkillLevel <= 0 {
+			item.SkillLevel = 5
+		}
+		normalized = append(normalized, item)
+	}
+	return normalized, nil
+}
+
+// AssignSkills replaces all skill group associations for an agent atomically.
 func (s *AgentService) AssignSkills(ctx context.Context, tenantID uint64, dto *AgentSkillAssignDTO) error {
-	if dto.AgentID == 0 {
+	if dto == nil || dto.AgentID == 0 {
 		return errors.ErrParamMissing
 	}
+	items, err := normalizeSkillAssignItems(dto.SkillItems)
+	if err != nil {
+		return err
+	}
 
-	// Check whether the agent exists.
 	agent, err := s.agentRepo.GetByID(ctx, tenantID, dto.AgentID)
 	if err != nil {
 		return err
 	}
 
-	// Replace the agent's current skill group associations.
-	if err := s.agentRepo.RemoveAgentSkills(ctx, tenantID, dto.AgentID); err != nil {
+	// Validate every group before deleting existing associations. A missing or
+	// temporarily unreadable group must not be reported as a successful save.
+	skills := make([]*model.AgentSkill, 0, len(items))
+	for _, item := range items {
+		skill, err := s.skillRepo.GetByID(ctx, tenantID, item.SkillGroupID)
+		if err != nil {
+			if bizErr, ok := errors.IsBizError(err); ok && bizErr.IsCode(errors.CodeNotFound) {
+				return errors.ErrSkillNotFound.WithDetail(fmt.Sprintf("技能组 %d 不存在", item.SkillGroupID))
+			}
+			return err
+		}
+		skills = append(skills, &model.AgentSkill{
+			TenantID:     tenantID,
+			SkillGroupID: skill.ID,
+			AgentID:      agent.ID,
+			AgentNumber:  agent.AgentNumber,
+			AgentName:    agent.AgentName,
+			SkillLevel:   item.SkillLevel,
+		})
+	}
+
+	if err := s.agentRepo.ReplaceAgentSkills(ctx, tenantID, dto.AgentID, skills); err != nil {
 		return err
 	}
-
-	// Add the requested skill group associations.
-	if len(dto.SkillItems) > 0 {
-		var skills []*model.AgentSkill
-		for _, item := range dto.SkillItems {
-			if item.SkillGroupID == 0 {
-				continue
-			}
-			// Check whether the skill group exists.
-			skill, err := s.skillRepo.GetByID(ctx, tenantID, item.SkillGroupID)
-			if err != nil {
-				continue
-			}
-			level := item.SkillLevel
-			if level <= 0 {
-				level = 5
-			}
-			skills = append(skills, &model.AgentSkill{
-				TenantID:   tenantID,
-				SkillGroupID:    skill.ID,
-				AgentID:    agent.ID,
-				AgentNumber:   agent.AgentNumber,
-				AgentName:  agent.AgentName,
-				SkillLevel: level,
-			})
-		}
-		if len(skills) > 0 {
-			if err := s.agentRepo.AddAgentSkills(ctx, skills); err != nil {
-				return err
-			}
-		}
-	}
-
+	s.publishSkillsChanged(ctx, tenantID, agent.AgentNumber)
 	return nil
+}
+
+// publishSkillsChanged tells online agentcenter sessions to reload their skill
+// sets and reconcile idle queues. Failure only delays routing convergence; the
+// next check-in or WebSocket session establishment reloads from MySQL.
+func (s *AgentService) publishSkillsChanged(ctx context.Context, tenantID uint64, agentNumber string) {
+	cli := pkgredis.Get()
+	if cli == nil || agentNumber == "" {
+		return
+	}
+	payload, err := json.Marshal(eventbus.AgentSkillsChangedEvent{
+		TenantID: fmt.Sprintf("%d", tenantID),
+		AgentID:  agentNumber,
+	})
+	if err != nil {
+		return
+	}
+	if err := cli.Publish(ctx, eventbus.AgentSkillsChangedChannel, payload); err != nil {
+		logger.WarnCtx(ctx, "publish agent skills changed failed",
+			zap.Uint64("tenant_id", tenantID),
+			zap.String("agent_number", agentNumber),
+			zap.Error(err))
+	}
 }
 
 // GetAgentSkills returns an agent's skill groups.
 func (s *AgentService) GetAgentSkills(ctx context.Context, tenantID, agentID uint64) ([]*model.AgentSkill, error) {
+	if _, err := s.agentRepo.GetByID(ctx, tenantID, agentID); err != nil {
+		return nil, err
+	}
 	return s.agentRepo.GetAgentSkills(ctx, tenantID, agentID)
 }
-
 
 // Import batch imports agents from CSV.
 func (s *AgentService) Import(ctx context.Context, tenantID uint64, reader io.Reader) (int, int, error) {
@@ -488,14 +527,14 @@ func (s *AgentService) Import(ctx context.Context, tenantID uint64, reader io.Re
 			BaseModel: model.BaseModel{
 				TenantID: tenantID,
 			},
-			AgentNumber:  agentNum,
-			AgentName: agentName,
-			Password:  hashedPassword,
-			Mobile:    getCSVField(record, colIndex, "mobile", "手机号"),
-			Email:     getCSVField(record, colIndex, "email", "邮箱"),
-			DN:        getCSVField(record, colIndex, "dn", "分机号"),
-			Role:      getCSVField(record, colIndex, "role", "角色"),
-			Status:    1,
+			AgentNumber: agentNum,
+			AgentName:   agentName,
+			Password:    hashedPassword,
+			Mobile:      getCSVField(record, colIndex, "mobile", "手机号"),
+			Email:       getCSVField(record, colIndex, "email", "邮箱"),
+			DN:          getCSVField(record, colIndex, "dn", "分机号"),
+			Role:        getCSVField(record, colIndex, "role", "角色"),
+			Status:      1,
 		}
 		if agent.Role == "" {
 			agent.Role = "agent"

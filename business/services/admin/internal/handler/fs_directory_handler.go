@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 
+	"vocara/admin/internal/model"
 	"vocara/admin/internal/repository"
 	"vocara/pkg/errors"
 	"vocara/pkg/response"
@@ -20,6 +21,7 @@ import (
 // Authentication uses a query parameter because xml_curl does not support custom headers; the token matches app.secret_key.
 type FSDirectoryHandler struct {
 	dnRepo        *repository.DNRepository
+	agentRepo     *repository.AgentRepository
 	internalToken string
 	defaultTenant uint64
 }
@@ -29,6 +31,7 @@ type FSDirectoryHandler struct {
 func NewFSDirectoryHandler(internalToken string, defaultTenant uint64) *FSDirectoryHandler {
 	return &FSDirectoryHandler{
 		dnRepo:        repository.NewDNRepository(),
+		agentRepo:     repository.NewAgentRepository(),
 		internalToken: internalToken,
 		defaultTenant: defaultTenant,
 	}
@@ -119,17 +122,61 @@ type MyDnInfo struct {
 }
 
 // MyDn returns the enabled extension bound to the signed-in agent, including its SIP registration password.
-// The binding is tb_dn.agent_number = login account (agent number). WebRTC requires the password in the browser.
-// An unbound or disabled extension is a normal state for accounts such as administrators, so return 200 with empty data and let the frontend use default credentials.
+// New bindings contain both agent_id and agent_number, while older or partially updated rows may contain only
+// one of them. tb_agent.dn_number is therefore used as an additional fallback instead of hiding the phone bar
+// whenever agent_number is empty or stale. Database errors are returned to the client rather than misreported as
+// "unbound". An unbound or disabled extension remains a normal state for accounts such as administrators.
 func (h *FSDirectoryHandler) MyDn(ctx context.Context, c *app.RequestContext) {
 	username := GetUsernameFromCtx(c)
-	if username == "" {
+	agentID := GetUserIDFromCtx(c)
+	if username == "" && agentID == 0 {
 		response.Fail(c, errors.ErrUnauthorized)
 		return
 	}
+	tenantID := GetTenantID(ctx, c)
+	if tenantID == 0 {
+		tenantID = h.defaultTenant
+	}
 
-	dn, err := h.dnRepo.GetByAgentNum(ctx, h.defaultTenant, username)
-	if err != nil || dn == nil || dn.Status != 1 {
+	var dn *model.DN
+	var agent *model.Agent
+	var err error
+	if agentID > 0 {
+		agent, err = h.agentRepo.GetByID(ctx, tenantID, agentID)
+		if err != nil {
+			if !isAdminBizCode(err, errors.CodeAgentNotFound) {
+				response.Error(c, err)
+				return
+			}
+			// A valid token can outlive its agent row. Still try the legacy
+			// agent_number binding below instead of treating this as a DB failure.
+			agent = nil
+			err = nil
+		}
+		if agent != nil {
+			dn, err = h.findDNForAgent(ctx, tenantID, agent)
+		}
+	}
+	if err == nil && dn == nil && (agent == nil || agent.AgentNumber != username) {
+		// Compatibility path for tokens without a numeric user ID, deleted agents,
+		// or an agent row whose number differs from the signed-in JWT username.
+		// Skip it when findDNForAgent already queried this exact agent number.
+		var legacyDN *model.DN
+		legacyDN, lookupErr := h.dnRepo.GetByAgentNum(ctx, tenantID, username)
+		resolved, resolveErr := enabledDN(legacyDN, lookupErr)
+		if resolveErr != nil {
+			response.Error(c, resolveErr)
+			return
+		}
+		if dn == nil {
+			dn = resolved
+		}
+	}
+	if err != nil {
+		response.Error(c, err)
+		return
+	}
+	if dn == nil {
 		response.OK(c, nil)
 		return
 	}
@@ -139,4 +186,69 @@ func (h *FSDirectoryHandler) MyDn(ctx context.Context, c *app.RequestContext) {
 		DNName:   dn.DNName,
 		Password: dn.Password,
 	})
+}
+
+// findDNForAgent resolves the agent's current extension using all three persisted
+// binding representations. The agent's current dn_number wins when it points to an
+// enabled extension that is unbound or belongs to the same agent; agent_id and
+// agent_number then cover historical rows where that field was not maintained.
+func (h *FSDirectoryHandler) findDNForAgent(ctx context.Context, tenantID uint64, agent *model.Agent) (*model.DN, error) {
+	if agent.DN != "" {
+		dn, err := h.dnRepo.GetByDNNum(ctx, tenantID, agent.DN)
+		resolved, err := enabledDN(dn, err)
+		if err != nil {
+			return nil, err
+		}
+		if resolved != nil && dnBelongsToAgent(resolved, agent) {
+			return resolved, nil
+		}
+	}
+
+	dn, err := h.dnRepo.GetByAgentID(ctx, tenantID, agent.ID)
+	resolved, err := enabledDN(dn, err)
+	if err != nil {
+		return nil, err
+	}
+	if resolved != nil {
+		return resolved, nil
+	}
+
+	agentNumber := agent.AgentNumber
+	if agentNumber == "" {
+		return nil, nil
+	}
+	dn, err = h.dnRepo.GetByAgentNum(ctx, tenantID, agentNumber)
+	return enabledDN(dn, err)
+}
+
+// enabledDN converts a not-found/disabled result to nil while preserving real DB errors.
+func enabledDN(dn *model.DN, err error) (*model.DN, error) {
+	if err != nil {
+		if isAdminBizCode(err, errors.CodeDNNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if dn == nil || dn.Status != 1 {
+		return nil, nil
+	}
+	return dn, nil
+}
+
+// dnBelongsToAgent rejects a stale tb_agent.dn_number that now points at another agent.
+// A completely unbound DN is accepted because partial legacy updates may have cleared
+// tb_dn.agent_id/agent_number while leaving the agent's selected extension intact.
+func dnBelongsToAgent(dn *model.DN, agent *model.Agent) bool {
+	if dn.AgentID == agent.ID {
+		return true
+	}
+	if agent.AgentNumber != "" && dn.AgentNumber == agent.AgentNumber {
+		return true
+	}
+	return dn.AgentID == 0 && dn.AgentNumber == ""
+}
+
+func isAdminBizCode(err error, code int) bool {
+	bizErr, ok := errors.IsBizError(err)
+	return ok && bizErr.Code == code
 }

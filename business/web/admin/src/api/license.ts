@@ -1,5 +1,12 @@
 import { request } from '@/utils/request'
 
+/** 授权导入或重新加载后，通知布局中的常驻提示立即刷新。 */
+export const LICENSE_CHANGED_EVENT = 'vocara:license:changed'
+
+export function notifyLicenseChanged() {
+  window.dispatchEvent(new Event(LICENSE_CHANGED_EVENT))
+}
+
 /** 授权绑定信息 */
 export interface LicenseFingerprint {
   /** 绑定模式：host 主机指纹 / install 集群安装码 / none 不绑定 */
@@ -66,7 +73,7 @@ export function getLicenseInfo() {
   })
 }
 
-/** 导入 License 文本，校验通过后落盘并热加载 */
+/** 导入 License 文本，校验通过后保存到数据库并热加载 */
 export function importLicense(content: string) {
   return request<LicenseInfo>({
     url: '/v1/admin/license/import',
@@ -75,7 +82,7 @@ export function importLicense(content: string) {
   })
 }
 
-/** 放弃内存状态，从磁盘重新加载 License */
+/** 从数据库重新加载 License，并同步到 Redis */
 export function reloadLicense() {
   return request<LicenseInfo>({
     url: '/v1/admin/license/reload',

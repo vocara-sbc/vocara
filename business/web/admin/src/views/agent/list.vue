@@ -207,6 +207,7 @@ import {
   toggleAgentStatus,
   resetAgentPassword,
   bindAgentDn,
+  getAgentSkills,
   updateAgentSkill,
   exportAgents,
   getOrganizationAll,
@@ -358,6 +359,7 @@ const showModal = ref(false)
 const isEdit = ref(false)
 const formRef = ref()
 const skillGroupIds = ref<number[]>([])
+let editRequestSeq = 0
 
 const emptyForm = () => ({
   id: 0,
@@ -460,29 +462,40 @@ function handlePageSizeChange(pageSize: number) {
 
 // ===== 新增/编辑/删除 =====
 function handleAdd() {
+  editRequestSeq++
   Object.assign(form, emptyForm())
   skillGroupIds.value = []
   isEdit.value = false
   showModal.value = true
 }
 
-function handleEdit(row: AgentInfo) {
-  Object.assign(form, emptyForm(), {
-    id: row.id,
-    agent_number: row.agent_number,
-    agent_name: row.agent_name,
-    mobile: row.mobile,
-    email: row.email,
-    dn: row.dn || undefined,
-    role: row.role || 'agent',
-    status: row.status,
-    org_id: row.org_id || undefined,
-    remark: row.remark,
-  })
-  // 后端未提供座席技能查询接口，编辑时技能组留空；留空提交不会改动既有技能配置
-  skillGroupIds.value = []
-  isEdit.value = true
-  showModal.value = true
+async function handleEdit(row: AgentInfo) {
+  const requestSeq = ++editRequestSeq
+  try {
+    // 先读取当前关联，查询失败时不打开编辑弹窗，避免把空列表误当成“清空”提交。
+    const skills = await getAgentSkills(row.id)
+    if (requestSeq !== editRequestSeq) return
+
+    Object.assign(form, emptyForm(), {
+      id: row.id,
+      agent_number: row.agent_number,
+      agent_name: row.agent_name,
+      mobile: row.mobile,
+      email: row.email,
+      dn: row.dn || undefined,
+      role: row.role || 'agent',
+      status: row.status,
+      org_id: row.org_id || undefined,
+      remark: row.remark,
+    })
+    skillGroupIds.value = (skills || [])
+      .map((item) => item.skill_group_id)
+      .filter((id): id is number => Number.isFinite(id) && id > 0)
+    isEdit.value = true
+    showModal.value = true
+  } catch (e) {
+    // 错误提示由拦截器统一处理；不打开弹窗可防止误清空已有技能。
+  }
 }
 
 async function handleSave() {
@@ -507,7 +520,6 @@ async function handleSave() {
         org_id: form.org_id || 0,
         remark: form.remark,
       })
-      message.success('更新成功')
     } else {
       const created = await createAgent({
         agent_number: form.agent_number,
@@ -522,14 +534,16 @@ async function handleSave() {
         remark: form.remark,
       })
       agentId = created?.id || 0
-      message.success('创建成功')
     }
-    // 选择了技能组时才覆盖技能配置；留空表示不改动
-    if (agentId && skillGroupIds.value.length > 0) {
+    // 覆盖式保存始终执行，包括空数组，否则无法清空已有技能组。
+    if (agentId) {
       await updateAgentSkill(
         agentId,
         skillGroupIds.value.map((id) => ({ skill_id: id, skill_level: 5 }))
       )
+      message.success(isEdit.value ? '更新成功' : '创建成功')
+    } else {
+      message.warning('座席已保存，但未获取到座席ID，技能组未保存')
     }
     showModal.value = false
     loadData()

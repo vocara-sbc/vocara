@@ -79,7 +79,7 @@ func (h *ManageHandler) TryAcquireAgent(ctx context.Context, c *app.RequestConte
 		return
 	}
 
-	agentID, err := h.agentSvc.TryAcquireAgent(ctx, req.TenantID, req.SkillGroupID)
+	agentID, dnNumber, err := h.agentSvc.TryAcquireAgent(ctx, req.TenantID, req.SkillGroupID)
 	if err != nil {
 		// No idle agent is a normal result, so return success with success=false.
 		if bizErr, ok := errors.IsBizError(err); ok && bizErr.Code == errors.CodeAgentNoIdle {
@@ -90,13 +90,6 @@ func (h *ManageHandler) TryAcquireAgent(ctx context.Context, c *app.RequestConte
 		}
 		response.Error(c, err)
 		return
-	}
-
-	// Get the agent's extension number.
-	session, _ := h.agentSvc.GetSessionService().GetSession(ctx, req.TenantID, agentID)
-	dnNumber := ""
-	if session != nil {
-		dnNumber = session.DnNumber
 	}
 
 	response.Success(c, TryAcquireResponse{

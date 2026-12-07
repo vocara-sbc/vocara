@@ -110,12 +110,29 @@ func (r *DNRepository) GetByDNNum(ctx context.Context, tenantID uint64, dnNum st
 	return &dn, nil
 }
 
+// GetByAgentID returns the preferred extension bound to an agent's numeric ID.
+// Enabled rows are preferred when historical data contains duplicate bindings.
+// Unlike GetByAgentNum, this also works for rows where agent_number is empty or stale.
+func (r *DNRepository) GetByAgentID(ctx context.Context, tenantID, agentID uint64) (*model.DN, error) {
+	db := r.GetDB()
+	var dn model.DN
+	tx := WithTenantScope(db.WithContext(ctx), tenantID)
+	if err := tx.Where("agent_id = ?", agentID).Order("status = 1 DESC, updated_at DESC, id DESC").First(&dn).Error; err != nil {
+		if err.Error() == "record not found" {
+			return nil, errors.ErrDNNotFound
+		}
+		logger.ErrorCtx(ctx, "get dn by agent id failed", zap.Error(err), zap.Uint64("agent_id", agentID))
+		return nil, errors.WrapWithCode(err, errors.CodeDBError, errors.MsgDBError)
+	}
+	return &dn, nil
+}
+
 // GetByAgentNum returns an extension by its bound agent number for the agent's extension view.
 func (r *DNRepository) GetByAgentNum(ctx context.Context, tenantID uint64, agentNum string) (*model.DN, error) {
 	db := r.GetDB()
 	var dn model.DN
 	tx := WithTenantScope(db.WithContext(ctx), tenantID)
-	if err := tx.Where("agent_number = ?", agentNum).First(&dn).Error; err != nil {
+	if err := tx.Where("agent_number = ?", agentNum).Order("status = 1 DESC, updated_at DESC, id DESC").First(&dn).Error; err != nil {
 		if err.Error() == "record not found" {
 			return nil, errors.ErrDNNotFound
 		}
@@ -139,7 +156,7 @@ func (r *DNRepository) Update(ctx context.Context, dn *model.DN) error {
 		"password":       dn.Password,
 		"dn_type":        dn.DNType,
 		"agent_id":       dn.AgentID,
-		"agent_number":      dn.AgentNumber,
+		"agent_number":   dn.AgentNumber,
 		"status":         dn.Status,
 		"fs_instance_id": dn.FSInstanceID,
 		"remark":         dn.Remark,
@@ -181,7 +198,7 @@ func (r *DNRepository) BindAgent(ctx context.Context, tenantID, id, agentID uint
 	db := r.GetDB()
 	tx := WithTenantScope(db.WithContext(ctx).Model(&model.DN{}), tenantID)
 	result := tx.Where("id = ?", id).Updates(map[string]interface{}{
-		"agent_id":  agentID,
+		"agent_id":     agentID,
 		"agent_number": agentNum,
 	})
 	if result.Error != nil {
@@ -196,7 +213,7 @@ func (r *DNRepository) UnbindAgent(ctx context.Context, tenantID, id uint64) err
 	db := r.GetDB()
 	tx := WithTenantScope(db.WithContext(ctx).Model(&model.DN{}), tenantID)
 	result := tx.Where("id = ?", id).Updates(map[string]interface{}{
-		"agent_id":  0,
+		"agent_id":     0,
 		"agent_number": "",
 	})
 	if result.Error != nil {

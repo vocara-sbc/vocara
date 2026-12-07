@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/golang-jwt/jwt/v5"
@@ -123,6 +124,9 @@ func JWTWithConfig(cfg JWTConfig) app.HandlerFunc {
 		ctx.Set("username", claims.Username)
 		ctx.Set("user_role", claims.Role)
 		ctx.Set("agent_num", claims.AgentNum)
+		if tenantID, parseErr := strconv.ParseUint(claims.TenantID, 10, 64); parseErr == nil && tenantID > 0 {
+			ctx.Set("tenant_id", tenantID)
+		}
 
 		ctx.Next(c)
 	}

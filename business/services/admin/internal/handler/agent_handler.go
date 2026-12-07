@@ -133,6 +133,23 @@ func (h *AgentHandler) Delete(ctx context.Context, c *app.RequestContext) {
 	response.OKNoContent(c)
 }
 
+// GetSkills returns the skill groups currently assigned to an agent.
+func (h *AgentHandler) GetSkills(ctx context.Context, c *app.RequestContext) {
+	tenantID := GetTenantID(ctx, c)
+	agentID := ParseUintParam(c, "id")
+	if agentID == 0 {
+		response.FailParamError(c, "座席ID不能为空")
+		return
+	}
+
+	list, err := h.agentSvc.GetAgentSkills(ctx, tenantID, agentID)
+	if err != nil {
+		response.Fail(c, WrapErr(err, "查询座席技能失败"))
+		return
+	}
+	response.OK(c, list)
+}
+
 // UpdateSkillRequest is a request to update agent skills.
 type UpdateSkillRequest struct {
 	SkillItems []service.SkillAssignItem `json:"skill_items"`

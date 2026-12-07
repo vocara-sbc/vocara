@@ -24,7 +24,7 @@
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { dialog } from '@/utils/naive'
-import { getLicenseInfo } from '@/api/license'
+import { getLicenseInfo, LICENSE_CHANGED_EVENT } from '@/api/license'
 
 const REFRESH_INTERVAL = 3600 * 1000
 
@@ -101,15 +101,21 @@ function handleVisibility() {
   if (!document.hidden) refresh()
 }
 
+function handleLicenseChanged() {
+  void refresh(true)
+}
+
 onMounted(() => {
   refresh(true)
   timer = window.setInterval(() => refresh(true), REFRESH_INTERVAL)
   document.addEventListener('visibilitychange', handleVisibility)
+  window.addEventListener(LICENSE_CHANGED_EVENT, handleLicenseChanged)
 })
 
 onBeforeUnmount(() => {
   if (timer) window.clearInterval(timer)
   document.removeEventListener('visibilitychange', handleVisibility)
+  window.removeEventListener(LICENSE_CHANGED_EVENT, handleLicenseChanged)
 })
 </script>
 

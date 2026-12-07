@@ -66,17 +66,12 @@ func main() {
 	// License verification runs in-process with periodic background checks and does not block startup on errors.
 	licenseCtx, licenseCancel := context.WithCancel(context.Background())
 	defer licenseCancel()
-	licenseManager := license.Bootstrap(licenseCtx, license.Config{
+	licenseManager := license.NewManager(license.Config{
 		File:          cfg.License.File,
 		CheckInterval: cfg.License.CheckInterval,
 		FailOpen:      cfg.License.FailOpen,
 		InstallID:     cfg.License.InstallID,
 	})
-	lr := licenseManager.Result()
-	logger.Info("license status",
-		zap.String("state", string(lr.State)),
-		zap.String("message", lr.Message),
-	)
 
 	// 3. Initialize MySQL.
 	if err := database.Init(cfg.MySQL); err != nil {
@@ -154,14 +149,40 @@ func main() {
 	tenantSvc := service.NewTenantService(licenseManager)
 	licenseSvc := service.NewLicenseService(licenseManager, repository.NewSystemRepository())
 
-	// The system configuration table is authoritative for the admin-generated installation ID; uploaded licenses are saved and hot-loaded.
+	// The database is authoritative for imported licenses. Inject the source
+	// before the first periodic load so a stale local file cannot overwrite it.
+	licenseManager.SetSource(licenseSvc.Source)
 	licenseManager.SetInstallIDProvider(licenseSvc)
 	if err := licenseSvc.EnsureInstallID(context.Background()); err != nil {
 		logger.Error("ensure install id failed", zap.Error(err))
 	}
 	if err := licenseSvc.Reload(); err != nil {
-		logger.Info("license not present in database, waiting for import", zap.Error(err))
+		logger.Info("license not present in database, trying local file", zap.Error(err))
+		if loadErr := licenseManager.Load(); loadErr != nil {
+			logger.Warn("initial license load failed", zap.Error(loadErr))
+		}
 	}
+	go licenseManager.Start(licenseCtx)
+	go func() {
+		cli := rdb.Get()
+		if cli == nil {
+			return
+		}
+		if err := cli.Subscribe(licenseCtx, license.LicenseChangedChannel, func(_ []byte) {
+			if err := licenseManager.Load(); err != nil {
+				logger.Warn("reload license on change failed", zap.Error(err))
+				return
+			}
+			logger.Info("license reloaded on change notification")
+		}); err != nil {
+			logger.Warn("license change subscription ended", zap.Error(err))
+		}
+	}()
+	lr := licenseManager.Result()
+	logger.Info("license status",
+		zap.String("state", string(lr.State)),
+		zap.String("message", lr.Message),
+	)
 	categorySvc := service.NewFormCategoryService()
 	formSvc := service.NewFormService()
 
@@ -256,6 +277,7 @@ func main() {
 			agent.DELETE("/:id", agentHandler.Delete)
 			agent.POST("/import", agentHandler.Import)
 			agent.GET("/export", agentHandler.Export)
+			agent.GET("/:id/skill", agentHandler.GetSkills)
 			agent.POST("/:id/skill", agentHandler.UpdateSkill)
 			agent.POST("/:id/bind_dn", agentHandler.BindDn)
 			agent.POST("/:id/reset_password", agentHandler.ResetPassword)

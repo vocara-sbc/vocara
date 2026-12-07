@@ -52,7 +52,7 @@ export interface MyDnInfo {
   password: string
 }
 
-// 获取"我的分机"（含 SIP 注册密码；未绑定分机时后端返回业务错误）
+// 获取"我的分机"（含 SIP 注册密码；未绑定或分机停用时 data 为 null，查询失败返回错误）
 export function getMyDnApi() {
   return request<MyDnInfo>({
     url: '/v1/admin/dns/my',

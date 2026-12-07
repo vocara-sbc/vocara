@@ -20,21 +20,25 @@ const (
 	EventAgentCheckIn      = "agent.checkin"       // Agent check-in
 	EventAgentCheckOut     = "agent.checkout"      // Agent check-out
 
+	// AgentSkillsChangedChannel is the Redis pub/sub channel used by admin to
+	// notify agentcenter that an agent's authoritative skill assignments changed.
+	AgentSkillsChangedChannel = "vocara:agent:skills:changed"
+
 	// ===== Call events =====
-	EventCallRinging    = "call.ringing"    // Incoming call ringing
-	EventCallAnswered   = "call.answered"   // Call answered
-	EventCallBridged    = "call.bridged"    // Call bridged
-	EventCallHeld       = "call.held"       // Call held
-	EventCallUnheld     = "call.unheld"     // Call resumed
-	EventCallHangup     = "call.hangup"     // Call ended
+	EventCallRinging     = "call.ringing"     // Incoming call ringing
+	EventCallAnswered    = "call.answered"    // Call answered
+	EventCallBridged     = "call.bridged"     // Call bridged
+	EventCallHeld        = "call.held"        // Call held
+	EventCallUnheld      = "call.unheld"      // Call resumed
+	EventCallHangup      = "call.hangup"      // Call ended
 	EventCallTransferred = "call.transferred" // Call transferred
 
 	// ===== Queueing events =====
-	EventQueueEnqueue    = "queue.enqueue"    // Call enqueued
-	EventQueueDequeue    = "queue.dequeue"    // Call dequeued after successful allocation
-	EventQueueAbandoned  = "queue.abandoned"  // Queueing abandoned
-	EventQueueTimeout    = "queue.timeout"    // Queueing timeout
-	EventQueuePosition   = "queue.position"   // Queue position updated
+	EventQueueEnqueue   = "queue.enqueue"   // Call enqueued
+	EventQueueDequeue   = "queue.dequeue"   // Call dequeued after successful allocation
+	EventQueueAbandoned = "queue.abandoned" // Queueing abandoned
+	EventQueueTimeout   = "queue.timeout"   // Queueing timeout
+	EventQueuePosition  = "queue.position"  // Queue position updated
 
 	// ===== CDR events =====
 	EventCDRCreated = "cdr.created" // CDR created
@@ -60,6 +64,13 @@ const (
 // GetTopic returns the full topic for an event type.
 func GetTopic(eventType string) string {
 	return TopicPrefix + eventType
+}
+
+// AgentSkillsChangedEvent identifies an agent whose skills were replaced in admin.
+// AgentID is the agent number used in agentcenter session keys, not the admin table's primary key.
+type AgentSkillsChangedEvent struct {
+	TenantID string `json:"tenant_id"`
+	AgentID  string `json:"agent_id"`
 }
 
 // ===== Event envelope format =====

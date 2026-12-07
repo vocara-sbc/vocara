@@ -9,6 +9,7 @@ import (
 	"vocara/pkg/logger"
 
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 )
 
 // AgentRepository provides agent data access.
@@ -254,6 +255,27 @@ func (r *AgentRepository) RemoveAgentSkills(ctx context.Context, tenantID, agent
 	if result.Error != nil {
 		logger.ErrorCtx(ctx, "remove agent skills failed", zap.Error(result.Error), zap.Uint64("agent_id", agentID))
 		return errors.WrapWithCode(result.Error, errors.CodeDBError, errors.MsgDBError)
+	}
+	return nil
+}
+
+// ReplaceAgentSkills atomically replaces all of an agent's skill associations.
+func (r *AgentRepository) ReplaceAgentSkills(ctx context.Context, tenantID, agentID uint64, skills []*model.AgentSkill) error {
+	err := r.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := WithTenantScope(tx, tenantID).Where("agent_id = ?", agentID).Delete(&model.AgentSkill{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if len(skills) > 0 {
+			if err := tx.Create(&skills).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		logger.ErrorCtx(ctx, "replace agent skills failed", zap.Error(err), zap.Uint64("agent_id", agentID))
+		return errors.WrapWithCode(err, errors.CodeDBError, errors.MsgDBError)
 	}
 	return nil
 }

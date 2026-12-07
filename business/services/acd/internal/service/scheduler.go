@@ -18,11 +18,11 @@ import (
 // Scheduler is the event-driven ACD scheduler.
 // It listens for events and triggers call allocation.
 type Scheduler struct {
-	repo        *repository.AcdRedisRepo
-	eventBus    EventPublisher
+	repo         *repository.AcdRedisRepo
+	eventBus     EventPublisher
 	busPublisher eventbus.Publisher // Unified event bus for notifying callctrl to ring after successful allocation.
-	agentClient AgentCenterClient
-	acdConfig   ACDConfig
+	agentClient  AgentCenterClient
+	acdConfig    ACDConfig
 
 	// Scheduling configuration.
 	scheduleInterval   time.Duration // Fallback scan interval.
@@ -373,8 +373,6 @@ func (s *Scheduler) allocateQueue(ctx context.Context, queueID int64) {
 
 	// 2. Allocation loop.
 	allocatedCount := 0
-	var skillGroupID string
-	var tenantID string
 
 	for i := 0; i < 100; i++ { // Allocate at most 100 calls per round to prevent lock timeout.
 		// 2.1 Peek at one call from the queue head.
@@ -406,16 +404,30 @@ func (s *Scheduler) allocateQueue(ctx context.Context, queueID int64) {
 			break
 		}
 
-		// 2.2 Get the skill group ID and tenant ID from the call information; only the first call requires this.
-		// Note: queueID cannot replace skillGroupID because they can differ.
-		if skillGroupID == "" {
-			skillGroupID = fmt.Sprintf("%d", call.SkillGroupID)
-		}
-		if tenantID == "" {
-			tenantID = fmt.Sprintf("%d", call.TenantID)
-			if tenantID == "0" {
-				tenantID = "1" // Fallback to the default tenant.
+		// 2.2 Resolve routing from this call, not from the first call in the
+		// batch. A queue can contain calls from different skills or tenants.
+		tenantID, skillGroupID, routingErr := resolveCallRouting(call)
+		if routingErr != nil {
+			logger.ErrorCtx(ctx, "discard call with invalid routing, continue queue",
+				zap.String("callId", call.CallID),
+				zap.Int64("queueId", queueID),
+				zap.Int64("skillGroupId", call.SkillGroupID),
+				zap.Error(routingErr),
+			)
+			// Allocate is peek semantics. Leaving an unroutable head call in
+			// place blocks every later call in this queue. Remove this invalid
+			// entry as an error and continue; valid calls behind it can then be
+			// assigned. A later hangup/dequeue remains idempotent enough for
+			// the normal call-control cleanup path.
+			if _, dequeueErr := s.repo.Dequeue(ctx, call.CallID, queueID, "error"); dequeueErr != nil {
+				logger.ErrorCtx(ctx, "dequeue invalid-routing call failed",
+					zap.String("callId", call.CallID),
+					zap.Int64("queueId", queueID),
+					zap.Error(dequeueErr),
+				)
+				break
 			}
+			continue
 		}
 
 		// 2.3 Request a ready agent from the agent center.
@@ -439,6 +451,21 @@ func (s *Scheduler) allocateQueue(ctx context.Context, queueID int64) {
 			)
 			// Note: Allocate has peek semantics, so no requeue operation is required.
 			break
+		}
+		if dnNumber == "" {
+			// A successful acquisition without an extension cannot be transferred
+			// to FreeSWITCH. Restore the agent and try the next idle agent while
+			// keeping this call at the queue head.
+			logger.ErrorCtx(ctx, "agent allocation returned empty DN, skip agent",
+				zap.String("callId", call.CallID),
+				zap.String("agentId", agentID),
+				zap.String("tenantId", tenantID),
+			)
+			if err := s.agentClient.ResumeReady(ctx, tenantID, agentID); err != nil {
+				logger.WarnCtx(ctx, "resume agent after empty DN failed",
+					zap.String("agentId", agentID), zap.Error(err))
+			}
+			continue
 		}
 
 		// 2.4 Attempt to assign the call to the agent and trigger ringing.
@@ -487,6 +514,22 @@ func (s *Scheduler) allocateQueue(ctx context.Context, queueID int64) {
 			zap.Int("allocatedCount", allocatedCount),
 		)
 	}
+}
+
+// resolveCallRouting returns the agentcenter tenant and skill group for one call.
+// QueueID is intentionally not used as a substitute for SkillGroupID.
+func resolveCallRouting(call *repository.AllocateResult) (tenantID, skillGroupID string, err error) {
+	if call == nil {
+		return "", "", fmt.Errorf("call is nil")
+	}
+	if call.SkillGroupID <= 0 {
+		return "", "", fmt.Errorf("call %s has invalid skill_group_id=%d", call.CallID, call.SkillGroupID)
+	}
+	tenant := call.TenantID
+	if tenant <= 0 {
+		tenant = 1 // Historical queued calls may omit tenant_id; use the default tenant.
+	}
+	return fmt.Sprintf("%d", tenant), fmt.Sprintf("%d", call.SkillGroupID), nil
 }
 
 // publishAllocatedEvent publishes the allocation event through the unified event bus.

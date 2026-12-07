@@ -40,12 +40,18 @@ type Manager struct {
 	publicKey     ed25519.PublicKey
 
 	installProvider InstallIDProvider
-	source         Source
+	source          Source
 	fingerprintFunc func() string
 
 	mu     sync.RWMutex
-	claims *LicenseClaims
-	result Result
+	loadMu sync.Mutex
+	// lastSourceLicense is the most recent non-empty license obtained from the
+	// authoritative runtime source. If that source is temporarily unavailable,
+	// re-evaluating this bytes prevents a stale local file from replacing it.
+	lastSourceLicense []byte
+	installIDCache    string
+	claims            *LicenseClaims
+	result            Result
 }
 
 // NewManager creates a License manager using the built-in default public key for signature verification.
@@ -72,12 +78,24 @@ func NewManagerWithKey(cfg Config, publicKey ed25519.PublicKey) *Manager {
 // Load reads and validates the License file, then updates the in-memory state.
 // If the file is missing or unreadable, the most recent valid snapshot is used; if neither is available, the state becomes invalid.
 func (m *Manager) Load() error {
+	m.loadMu.Lock()
+	defer m.loadMu.Unlock()
+
 	now := time.Now()
 
-	// Prefer the runtime source such as Redis distribution; fall back to the local file and snapshot if unavailable
+	// Prefer the runtime source such as the admin database or Redis. On a
+	// transient source error, re-evaluate the last source license rather than
+	// allowing an old local file to overwrite the imported authorization.
 	if src := m.currentSource(); src != nil {
-		if data, err := src(); err == nil {
+		data, err := src()
+		if err == nil && len(data) > 0 {
+			m.rememberSourceLicense(data)
 			return m.applyLicense(data, now)
+		}
+		if err != nil {
+			if cached, ok := m.cachedSourceLicense(); ok {
+				return m.applyLicense(cached, now)
+			}
 		}
 	}
 
@@ -96,7 +114,26 @@ func (m *Manager) Load() error {
 
 // ReloadFromBytes loads a License from the given content for hot updates distributed by admin through an internal API.
 func (m *Manager) ReloadFromBytes(data []byte) error {
+	m.loadMu.Lock()
+	defer m.loadMu.Unlock()
+	m.rememberSourceLicense(data)
 	return m.applyLicense(data, time.Now())
+}
+
+func (m *Manager) rememberSourceLicense(data []byte) {
+	cp := append([]byte(nil), data...)
+	m.mu.Lock()
+	m.lastSourceLicense = cp
+	m.mu.Unlock()
+}
+
+func (m *Manager) cachedSourceLicense() ([]byte, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.lastSourceLicense) == 0 {
+		return nil, false
+	}
+	return append([]byte(nil), m.lastSourceLicense...), true
 }
 
 // SetSource injects the runtime License source; Load reads this source first and falls back to the file and snapshot on failure.

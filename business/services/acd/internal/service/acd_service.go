@@ -46,11 +46,11 @@ type EnqueueRequest struct {
 
 // acdService implements the ACD service.
 type acdService struct {
-	repo        *repository.AcdRedisRepo
-	statsRepo   *repository.StatsRepo
-	eventBus    EventPublisher   // Event bus for internal scheduling.
+	repo         *repository.AcdRedisRepo
+	statsRepo    *repository.StatsRepo
+	eventBus     EventPublisher     // Event bus for internal scheduling.
 	busPublisher eventbus.Publisher // Unified event bus for WebSocket push and other consumers.
-	acdConfig   ACDConfig
+	acdConfig    ACDConfig
 }
 
 const eventSourceACD = "acd"
@@ -117,6 +117,9 @@ func (s *acdService) Enqueue(ctx context.Context, req *EnqueueRequest) (*model.C
 	if req.QueueID <= 0 {
 		return nil, errors.NewBizError(errors.CodeParamError, "queueId is required")
 	}
+	if req.SkillGroupID <= 0 {
+		return nil, errors.NewBizError(errors.CodeParamError, "skillGroupId is required")
+	}
 	if req.Caller == "" {
 		return nil, errors.NewBizError(errors.CodeParamError, "caller is required")
 	}
@@ -177,11 +180,11 @@ func (s *acdService) Enqueue(ctx context.Context, req *EnqueueRequest) (*model.C
 
 // validDequeueReasons lists the allowed dequeue reasons, matching the reason values in dequeue.lua.
 var validDequeueReasons = map[string]bool{
-	"answered": true,
-	"abandoned": true,
+	"answered":    true,
+	"abandoned":   true,
 	"transferred": true,
-	"timeout": true,
-	"error": true,
+	"timeout":     true,
+	"error":       true,
 }
 
 // Dequeue removes a call from a queue.
@@ -356,15 +359,15 @@ type CallDequeueEvent struct {
 // QueueEventData is the unified queue event data structure published to the unified event bus.
 // Its fields correspond to CallQueueEventData in the push service.
 type QueueEventData struct {
-	CallID    string `json:"call_id"`              // Call ID.
-	QueueID   int64  `json:"queue_id"`             // Queue ID.
-	TenantID  int64  `json:"tenant_id"`            // Tenant ID.
-	CallerNum string `json:"caller_num"`           // Calling number.
-	CalledNum string `json:"called_num"`           // Called number.
-	Priority  int    `json:"priority"`             // Priority.
-	Position  int    `json:"position"`             // Queue position.
-	Reason    string `json:"reason,omitempty"`     // Dequeue reason, only for dequeue/abandoned/timeout.
-	WaitTime  int64  `json:"wait_time,omitempty"`  // Wait time in seconds, only for dequeue/abandoned/timeout.
+	CallID    string `json:"call_id"`             // Call ID.
+	QueueID   int64  `json:"queue_id"`            // Queue ID.
+	TenantID  int64  `json:"tenant_id"`           // Tenant ID.
+	CallerNum string `json:"caller_num"`          // Calling number.
+	CalledNum string `json:"called_num"`          // Called number.
+	Priority  int    `json:"priority"`            // Priority.
+	Position  int    `json:"position"`            // Queue position.
+	Reason    string `json:"reason,omitempty"`    // Dequeue reason, only for dequeue/abandoned/timeout.
+	WaitTime  int64  `json:"wait_time,omitempty"` // Wait time in seconds, only for dequeue/abandoned/timeout.
 }
 
 // Event topic constants.

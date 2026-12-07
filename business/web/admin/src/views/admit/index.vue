@@ -82,7 +82,7 @@
           <n-select
             v-model:value="form.skill_group_id"
             :options="skillGroupOptions"
-            placeholder="可选，不选则不限技能组"
+            placeholder="留空时使用队列唯一技能组；多技能队列必选"
             clearable
             filterable
           />
@@ -223,7 +223,7 @@ const columns = [
     render: (row: InboundRouteInfo) =>
       row.skill_group_id
         ? skillGroupNameMap.value.get(row.skill_group_id) || `#${row.skill_group_id}`
-        : '不限',
+        : '由队列解析',
   },
   { title: '排序', key: 'sort', width: 70 },
   {

@@ -2,8 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"vocara/admin/internal/model"
 	"vocara/admin/internal/repository"
@@ -41,8 +46,8 @@ func (s *InboundRouteService) publishRouteChange(tenantID uint64, action, busine
 		return
 	}
 	evt := eventbus.NewEvent(eventbus.EventInboundRouteChange, tenantID, "admin", map[string]interface{}{
-		"action":          action,
-		"did": businessNumber,
+		"action": action,
+		"did":    businessNumber,
 	})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -58,9 +63,9 @@ func (s *InboundRouteService) publishRouteChange(tenantID uint64, action, busine
 
 // InboundRouteSaveDTO contains an inbound reception creation request.
 type InboundRouteSaveDTO struct {
-	RouteName     string `json:"route_name"`
-	RouteCode     string `json:"route_code"`
-	DID string `json:"did"`
+	RouteName      string `json:"route_name"`
+	RouteCode      string `json:"route_code"`
+	DID            string `json:"did"`
 	WelcomeSound   string `json:"welcome_sound"`
 	WaitSound      string `json:"wait_sound"`
 	QueueID        uint64 `json:"queue_id"`
@@ -79,8 +84,8 @@ type InboundRouteSaveDTO struct {
 // InboundRouteUpdateDTO contains an inbound reception update request.
 type InboundRouteUpdateDTO struct {
 	ID             uint64 `json:"id"`
-	RouteName     string `json:"route_name"`
-	DID string `json:"did"`
+	RouteName      string `json:"route_name"`
+	DID            string `json:"did"`
 	WelcomeSound   string `json:"welcome_sound"`
 	WaitSound      string `json:"wait_sound"`
 	QueueID        uint64 `json:"queue_id"`
@@ -113,10 +118,32 @@ func (s *InboundRouteService) ListInboundRoutes(ctx context.Context) ([]*Inbound
 	}
 	items := make([]*InboundRouteItem, 0, len(admits))
 	for _, a := range admits {
+		skillGroupID := a.SkillGroupID
+		if skillGroupID == 0 && a.QueueID > 0 {
+			// Older routes allowed an empty skill group. A queue with exactly
+			// one skill gives an unambiguous repair without silently choosing
+			// the first skill of a multi-skill queue.
+			if queue, queueErr := s.queueRepo.GetByID(ctx, a.TenantID, a.QueueID); queueErr == nil {
+				if resolved, resolveErr := resolveRouteSkillGroup(queue, 0); resolveErr == nil {
+					skillGroupID = resolved
+				} else {
+					logger.WarnCtx(ctx, "inbound route has no usable skill group",
+						zap.Uint64("route_id", a.ID),
+						zap.String("did", a.DID),
+						zap.Uint64("queue_id", a.QueueID),
+						zap.Error(resolveErr))
+				}
+			} else {
+				logger.WarnCtx(ctx, "load queue for inbound route failed",
+					zap.Uint64("route_id", a.ID),
+					zap.Uint64("queue_id", a.QueueID),
+					zap.Error(queueErr))
+			}
+		}
 		items = append(items, &InboundRouteItem{
 			DID:          a.DID,
 			QueueID:      int64(a.QueueID),
-			SkillGroupID: int64(a.SkillGroupID),
+			SkillGroupID: int64(skillGroupID),
 			TenantID:     a.TenantID,
 			RouteID:      a.ID,
 		})
@@ -181,28 +208,32 @@ func (s *InboundRouteService) Create(ctx context.Context, tenantID uint64, dto *
 		return nil, err
 	}
 
-	// Check whether the queue exists.
-	var queueName string
-	if dto.QueueID > 0 {
-		queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
-		if err != nil {
-			return nil, err
-		}
-		queueName = queue.QueueName
+	// The queue is required by the call-control enqueue path. Resolve an
+	// omitted skill only when the queue has exactly one associated skill.
+	if dto.QueueID == 0 {
+		return nil, errors.ErrParamInvalid.WithDetail("请选择目标队列")
+	}
+	queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
+	if err != nil {
+		return nil, err
+	}
+	skillGroupID, err := resolveRouteSkillGroup(queue, dto.SkillGroupID)
+	if err != nil {
+		return nil, errors.ErrParamInvalid.WithDetail(err.Error())
 	}
 
 	config := &model.InboundRoute{
 		BaseModel: model.BaseModel{
 			TenantID: tenantID,
 		},
-		RouteName:     dto.RouteName,
-		RouteCode:     dto.RouteCode,
-		DID: dto.DID,
+		RouteName:      dto.RouteName,
+		RouteCode:      dto.RouteCode,
+		DID:            dto.DID,
 		WelcomeSound:   dto.WelcomeSound,
 		WaitSound:      dto.WaitSound,
 		QueueID:        dto.QueueID,
-		QueueName:      queueName,
-		SkillGroupID:   dto.SkillGroupID,
+		QueueName:      queue.QueueName,
+		SkillGroupID:   skillGroupID,
 		WorkTimeType:   dto.WorkTimeType,
 		WorkTimeConfig: dto.WorkTimeConfig,
 		HolidayIDs:     dto.HolidayIDs,
@@ -241,25 +272,25 @@ func (s *InboundRouteService) Update(ctx context.Context, tenantID uint64, dto *
 		return err
 	}
 
-	// Update the queue name when the queue changes.
-	if dto.QueueID != config.QueueID {
-		if dto.QueueID > 0 {
-			queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
-			if err != nil {
-				return err
-			}
-			config.QueueName = queue.QueueName
-		} else {
-			config.QueueName = ""
-		}
+	if dto.QueueID == 0 {
+		return errors.ErrParamInvalid.WithDetail("请选择目标队列")
 	}
+	queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
+	if err != nil {
+		return err
+	}
+	skillGroupID, err := resolveRouteSkillGroup(queue, dto.SkillGroupID)
+	if err != nil {
+		return errors.ErrParamInvalid.WithDetail(err.Error())
+	}
+	config.QueueName = queue.QueueName
 
 	config.RouteName = dto.RouteName
 	config.DID = dto.DID
 	config.WelcomeSound = dto.WelcomeSound
 	config.WaitSound = dto.WaitSound
 	config.QueueID = dto.QueueID
-	config.SkillGroupID = dto.SkillGroupID
+	config.SkillGroupID = skillGroupID
 	config.WorkTimeType = dto.WorkTimeType
 	config.WorkTimeConfig = dto.WorkTimeConfig
 	config.HolidayIDs = dto.HolidayIDs
@@ -275,6 +306,79 @@ func (s *InboundRouteService) Update(ctx context.Context, tenantID uint64, dto *
 	}
 	s.publishRouteChange(tenantID, "update", config.DID)
 	return nil
+}
+
+// resolveRouteSkillGroup honors an explicit route skill. Otherwise it only
+// infers a skill when the queue has exactly one valid associated skill.
+func resolveRouteSkillGroup(queue *model.Queue, requested uint64) (uint64, error) {
+	if requested > 0 {
+		return requested, nil
+	}
+	if queue == nil {
+		return 0, fmt.Errorf("目标队列不存在")
+	}
+	skillIDs, err := parseQueueSkillIDs(queue.SkillIDs)
+	if err != nil {
+		return 0, fmt.Errorf("队列 %s 的技能组配置无效：%w", queue.QueueName, err)
+	}
+	if len(skillIDs) == 1 {
+		return skillIDs[0], nil
+	}
+	if len(skillIDs) == 0 {
+		return 0, fmt.Errorf("请选择目标技能组，或先为队列 %s 配置唯一技能组", queue.QueueName)
+	}
+	return 0, fmt.Errorf("队列 %s 关联了多个技能组，请明确选择目标技能组", queue.QueueName)
+}
+
+// parseQueueSkillIDs accepts the canonical JSON array plus legacy comma or
+// whitespace separated values. Invalid IDs are rejected instead of silently
+// dropping them, which could otherwise route callers to the wrong skill.
+func parseQueueSkillIDs(raw string) ([]uint64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	var textIDs []string
+	if strings.HasPrefix(raw, "[") {
+		var numericIDs []uint64
+		if err := json.Unmarshal([]byte(raw), &numericIDs); err == nil {
+			return normalizeQueueSkillIDs(numericIDs)
+		}
+		if err := json.Unmarshal([]byte(raw), &textIDs); err != nil {
+			return nil, err
+		}
+	} else {
+		textIDs = strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == '，' || r == ';' || r == '；' || r == '|' || unicode.IsSpace(r)
+		})
+	}
+
+	numericIDs := make([]uint64, 0, len(textIDs))
+	for _, text := range textIDs {
+		id, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("无效技能组 ID %q", text)
+		}
+		numericIDs = append(numericIDs, id)
+	}
+	return normalizeQueueSkillIDs(numericIDs)
+}
+
+func normalizeQueueSkillIDs(ids []uint64) ([]uint64, error) {
+	result := make([]uint64, 0, len(ids))
+	seen := make(map[uint64]struct{}, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return nil, fmt.Errorf("技能组 ID 必须大于 0")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		result = append(result, id)
+	}
+	return result, nil
 }
 
 // businessNumberPattern matches a DID containing 4 to 12 digits.

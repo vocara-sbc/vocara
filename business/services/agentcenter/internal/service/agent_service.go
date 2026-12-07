@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"vocara/pkg/errors"
@@ -310,16 +311,12 @@ func (svc *AgentService) Checkin(ctx context.Context, tenantID, agentID string, 
 		return errors.ErrAgentAlreadyCheckedIn
 	}
 
-	// 4. Get the agent's skill groups.
-	skillIDs := req.Skills
-	if len(skillIDs) == 0 {
-		// Load the default skill groups from the database.
-		dbSkills, err := svc.agentRepo.GetAgentSkills(ctx, tenantID, agentID)
-		if err != nil {
-			logger.Warn("get agent skills from db failed", zap.Error(err))
-		} else {
-			skillIDs = dbSkills
-		}
+	// 4. Admin's database assignments are authoritative. The skills supplied by
+	// an older client are only a fallback if the database cannot be read.
+	skillIDs, dbSkillErr := svc.agentRepo.GetAgentSkills(ctx, tenantID, agentID)
+	if dbSkillErr != nil {
+		logger.Warn("get agent skills from db failed, fallback to request skills", zap.Error(dbSkillErr))
+		skillIDs = req.Skills
 	}
 
 	// 5. Create a session in the CHECKIN state.
@@ -345,10 +342,8 @@ func (svc *AgentService) Checkin(ctx context.Context, tenantID, agentID string, 
 	}
 
 	// 7. Cache the skill groups.
-	if len(skillIDs) > 0 {
-		if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, skillIDs); err != nil {
-			logger.Warn("set agent skills failed", zap.Error(err))
-		}
+	if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, skillIDs); err != nil {
+		logger.Warn("set agent skills failed", zap.Error(err))
 	}
 
 	// 8. Bind the extension.
@@ -648,6 +643,128 @@ func (svc *AgentService) Heartbeat(ctx context.Context, tenantID, agentID string
 	}, nil
 }
 
+// RefreshSkillsFromDB reloads the authoritative admin assignments for an
+// existing session and reconciles its presence in each skill's idle ZSET.
+func (svc *AgentService) RefreshSkillsFromDB(ctx context.Context, tenantID, agentID string) error {
+	session, err := svc.sessionSvc.GetSession(ctx, tenantID, agentID)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.CodeRedisError, errors.MsgRedisError)
+	}
+	if session == nil {
+		// Offline agents load their skills at the next check-in.
+		return nil
+	}
+	if svc.agentRepo == nil {
+		return fmt.Errorf("agent repository is not configured")
+	}
+
+	skillIDs, err := svc.agentRepo.GetAgentSkills(ctx, tenantID, agentID)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.CodeDBError, "刷新座席技能失败")
+	}
+	return svc.ApplySkillGroups(ctx, tenantID, agentID, skillIDs)
+}
+
+// ApplySkillGroups replaces an existing session's skills and moves a READY
+// agent between idle queues. It is separated from DB loading so the Redis
+// reconciliation can be tested independently.
+func (svc *AgentService) ApplySkillGroups(ctx context.Context, tenantID, agentID string, skillIDs []string) error {
+	lockOK, lockValue, err := svc.sessionSvc.TryLock(ctx, agentID, 5*time.Second)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.CodeRedisError, "锁定座席以刷新技能失败")
+	}
+	if !lockOK {
+		return fmt.Errorf("agent %s is being allocated, skill refresh can be retried on session establish", agentID)
+	}
+	defer func() { _, _ = svc.sessionSvc.Unlock(context.Background(), agentID, lockValue) }()
+
+	session, err := svc.sessionSvc.GetSession(ctx, tenantID, agentID)
+	if err != nil {
+		return errors.WrapWithCode(err, errors.CodeRedisError, errors.MsgRedisError)
+	}
+	if session == nil {
+		return nil
+	}
+
+	oldSkills := normalizeSkillGroupIDs(session.SkillGroups)
+	newSkills := normalizeSkillGroupIDs(skillIDs)
+	if sameSkillSet(oldSkills, newSkills) {
+		if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, newSkills); err != nil {
+			return errors.WrapWithCode(err, errors.CodeRedisError, "更新座席技能缓存失败")
+		}
+		return nil
+	}
+
+	if session.GetStatus() == model.StatusReady {
+		if err := svc.sessionSvc.RemoveIdleBatch(ctx, agentID, oldSkills); err != nil {
+			return errors.WrapWithCode(err, errors.CodeRedisError, "移除旧技能空闲队列失败")
+		}
+		score := session.LastReadyTime
+		if score <= 0 {
+			score = utils.NowUnix()
+		}
+		if err := svc.sessionSvc.AddIdleBatch(ctx, agentID, newSkills, score); err != nil {
+			return errors.WrapWithCode(err, errors.CodeRedisError, "加入新技能空闲队列失败")
+		}
+	} else {
+		// A non-READY session must not remain in old idle sets after a missed
+		// transition cleanup; removal is idempotent and safe.
+		if err := svc.sessionSvc.RemoveIdleBatch(ctx, agentID, oldSkills); err != nil {
+			logger.Warn("remove old idle queues during skill refresh failed",
+				zap.String("agent_id", agentID), zap.Error(err))
+		}
+	}
+
+	if err := svc.sessionSvc.UpdateSessionField(ctx, tenantID, agentID, "skillGroups", strings.Join(newSkills, ",")); err != nil {
+		return errors.WrapWithCode(err, errors.CodeRedisError, "更新会话技能失败")
+	}
+	if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, newSkills); err != nil {
+		return errors.WrapWithCode(err, errors.CodeRedisError, "更新座席技能缓存失败")
+	}
+
+	logger.Info("agent skills refreshed",
+		zap.String("tenant_id", tenantID),
+		zap.String("agent_id", agentID),
+		zap.Strings("old_skills", oldSkills),
+		zap.Strings("new_skills", newSkills),
+	)
+	return nil
+}
+
+func normalizeSkillGroupIDs(ids []string) []string {
+	result := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n <= 0 {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		result = append(result, id)
+	}
+	return result
+}
+
+func sameSkillSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]struct{}, len(a))
+	for _, id := range a {
+		set[id] = struct{}{}
+	}
+	for _, id := range b {
+		if _, ok := set[id]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // InternalEstablishSession establishes or restores an agent session for a push WebSocket connection, with idempotent check-in semantics.
 // For an existing unexpired session, it renews the TTL and returns the session without resetting its state so reconnects preserve state.
 // For a missing session, it validates the agent and extension and follows the Checkin flow without returning a duplicate check-in error.
@@ -660,6 +777,16 @@ func (svc *AgentService) InternalEstablishSession(ctx context.Context, tenantID,
 	if session != nil {
 		if err := svc.sessionSvc.RefreshTTL(ctx, tenantID, agentID); err != nil {
 			logger.Warn("refresh session ttl on establish failed", zap.String("agent_id", agentID), zap.Error(err))
+		}
+		// A reconnect is also a convergence point for skills changed while the
+		// WebSocket was disconnected. A DB failure must not break the reconnect.
+		if err := svc.RefreshSkillsFromDB(ctx, tenantID, agentID); err != nil {
+			logger.Warn("refresh skills on session establish failed",
+				zap.String("tenant_id", tenantID),
+				zap.String("agent_id", agentID),
+				zap.Error(err))
+		} else if latest, getErr := svc.sessionSvc.GetSession(ctx, tenantID, agentID); getErr == nil && latest != nil {
+			session = latest
 		}
 		return session, nil
 	}
@@ -711,10 +838,8 @@ func (svc *AgentService) InternalEstablishSession(ctx context.Context, tenantID,
 	if err := svc.sessionSvc.AddOnline(ctx, tenantID, agentID); err != nil {
 		logger.Warn("add online failed", zap.Error(err))
 	}
-	if len(skillIDs) > 0 {
-		if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, skillIDs); err != nil {
-			logger.Warn("set agent skills failed", zap.Error(err))
-		}
+	if err := svc.sessionSvc.SetAgentSkills(ctx, agentID, skillIDs); err != nil {
+		logger.Warn("set agent skills failed", zap.Error(err))
 	}
 	if err := svc.dnRepo.BindAgent(ctx, tenantID, dnNumber, agentID); err != nil {
 		logger.Warn("bind dn agent failed", zap.Error(err))
@@ -891,17 +1016,18 @@ func (svc *AgentService) GetAgentStatus(ctx context.Context, tenantID, agentID s
 // ---------- Internal management API for ACD ----------
 
 // TryAcquireAgent attempts to allocate an idle agent from a skill group, using a lock to prevent oversell.
-func (svc *AgentService) TryAcquireAgent(ctx context.Context, tenantID, skillGroupID string) (string, error) {
+// It returns the validated DN together with the agent ID so ACD can never publish a successful allocation with an empty extension.
+func (svc *AgentService) TryAcquireAgent(ctx context.Context, tenantID, skillGroupID string) (agentID, dnNumber string, err error) {
 	// Retry up to three times.
 	maxRetries := 3
 	for i := 0; i < maxRetries; i++ {
 		// 1. Pop an agent from the idle queue.
 		agentID, _, err := svc.sessionSvc.PopIdle(ctx, skillGroupID)
 		if err != nil {
-			return "", errors.WrapWithCode(err, errors.CodeRedisError, "弹出空闲座席失败")
+			return "", "", errors.WrapWithCode(err, errors.CodeRedisError, "弹出空闲座席失败")
 		}
 		if agentID == "" {
-			return "", errors.ErrAgentNoIdle
+			return "", "", errors.ErrAgentNoIdle
 		}
 
 		// 2. Get the agent session and check its current state.
@@ -920,7 +1046,7 @@ func (svc *AgentService) TryAcquireAgent(ctx context.Context, tenantID, skillGro
 		if err != nil {
 			// Return the agent to the idle queue if locking fails.
 			_ = svc.sessionSvc.AddIdle(ctx, skillGroupID, agentID, session.LastReadyTime)
-			return "", errors.WrapWithCode(err, errors.CodeRedisError, "加锁失败")
+			return "", "", errors.WrapWithCode(err, errors.CodeRedisError, "加锁失败")
 		}
 		if !ok {
 			// Another allocation flow holds the lock, so skip this agent.
@@ -928,12 +1054,17 @@ func (svc *AgentService) TryAcquireAgent(ctx context.Context, tenantID, skillGro
 			continue
 		}
 
-		// 4. Perform second-chance validation of the state.
+		// 4. Perform second-chance validation of the state and extension.
 		currentSession, err := svc.sessionSvc.GetSession(ctx, tenantID, agentID)
-		if err != nil || currentSession == nil || !currentSession.GetStatus().IsIdle() {
-			// The state has changed, so release the lock and continue with the next agent.
+		if err != nil || currentSession == nil || !currentSession.GetStatus().IsIdle() || currentSession.DnNumber == "" {
+			// The state changed or the session has no usable DN. Do not report
+			// success: ACD would dequeue the call and callctrl would discard it.
 			_, _ = svc.sessionSvc.Unlock(ctx, agentID, lockValue)
-			logger.Info("agent not idle, skip", zap.String("agent_id", agentID))
+			logger.Warn("agent not allocatable, skip",
+				zap.String("agent_id", agentID),
+				zap.Bool("session_found", currentSession != nil),
+				zap.Error(err),
+			)
 			continue
 		}
 
@@ -950,12 +1081,13 @@ func (svc *AgentService) TryAcquireAgent(ctx context.Context, tenantID, skillGro
 		logger.Info("acquire idle agent success",
 			zap.String("skill_group_id", skillGroupID),
 			zap.String("agent_id", agentID),
+			zap.String("dn_number", currentSession.DnNumber),
 		)
 
-		return agentID, nil
+		return agentID, currentSession.DnNumber, nil
 	}
 
-	return "", errors.ErrAgentNoIdle
+	return "", "", errors.ErrAgentNoIdle
 }
 
 // Ring notifies an agent of an incoming call.

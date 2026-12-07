@@ -61,9 +61,9 @@
             </n-breadcrumb>
           </div>
 
-          <!-- 电话条（全局常驻：座席跨页面工作时持续等待来电，v-show 保留 DOM 与连接；
-               绝对居中于 Header，左右区域伸缩不影响其位置与状态） -->
-          <div v-show="showPhoneBar" class="header-center phonebar-wrapper">
+          <!-- 电话条（全局常驻：座席跨页面工作时持续等待来电；仅在确认未绑定后卸载，
+               避免容器在 display:none 状态下初始化导致 SDK 尺寸/挂载异常） -->
+          <div v-if="showPhoneBar" class="header-center phonebar-wrapper">
             <PhoneBar />
           </div>
 
@@ -150,8 +150,13 @@ const themeStore = useThemeStore()
 const uiStore = useUiStore()
 const { isFullscreen, toggle: toggleFullscreen } = useFullscreen()
 
-// 电话条配置：仅当前登录账号绑定了分机时显示（未绑定分机的管理员/超级管理员不显示）
-const showPhoneBar = computed(() => !!callStore.myDn)
+// 管理员/班长只有查到绑定分机才显示；座席在查询中或查询失败时保留电话条，
+// 避免 /dns/my 的临时故障被误当成“未绑定”而永久隐藏工作入口。
+const showPhoneBar = computed(() => {
+  if (callStore.myDn) return true
+  const role = userStore.userInfo?.role
+  return role === 'agent' && callStore.myDnStatus !== 'unbound'
+})
 
 // 搜索卡片与标签栏拼接为一体（页面第一张卡片为搜索区）
 const searchJoined = computed(() => !!route.meta.searchJoined)

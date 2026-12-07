@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -28,6 +29,9 @@ const (
 type LicenseService struct {
 	manager *license.Manager
 	repo    *repository.SystemRepository
+
+	installIDMu    sync.RWMutex
+	installIDCache string
 }
 
 // NewLicenseService creates a license service whose repository reads and writes license content and the installation ID.
@@ -106,6 +110,26 @@ func (s *LicenseService) Info() *LicenseInfo {
 	return info
 }
 
+// Source returns the database-authoritative License content for the manager's
+// periodic checks. A missing database row is returned as an error so the
+// manager can still migrate an existing local license file or snapshot.
+// Redis distribution is refreshed best-effort on every successful read, which
+// also recovers other services after Redis loses its license key.
+func (s *LicenseService) Source() ([]byte, error) {
+	ctx := context.Background()
+	content, err := s.getConfig(ctx, configKeyLicense)
+	if err != nil {
+		return nil, err
+	}
+	if content == "" {
+		return nil, errors.ErrLicenseMissing
+	}
+	if err := s.setRedis(ctx, license.LicenseSourceKey, content); err != nil {
+		logger.Warn("publish license to redis failed", zap.Error(err))
+	}
+	return []byte(content), nil
+}
+
 // Import validates license content, saves it, distributes it through Redis, and hot-loads it into the running process.
 func (s *LicenseService) Import(content []byte) error {
 	if _, err := license.Parse(content, license.DefaultPublicKey()); err != nil {
@@ -150,7 +174,9 @@ func (s *LicenseService) Reload() error {
 func (s *LicenseService) EnsureInstallID(ctx context.Context) error {
 	id, err := s.getConfig(ctx, configKeyInstallID)
 	if err != nil {
-		return err
+		if id = s.cachedInstallID(); id == "" {
+			return err
+		}
 	}
 	if id == "" {
 		generated, genErr := newInstallID()
@@ -163,6 +189,7 @@ func (s *LicenseService) EnsureInstallID(ctx context.Context) error {
 		}
 		logger.Info("install id generated", zap.String("install_id", id))
 	}
+	s.setInstallIDCache(id)
 	if err := s.setRedis(ctx, license.InstallIDSourceKey, id); err != nil {
 		logger.Warn("publish install id to redis failed", zap.Error(err))
 	}
@@ -170,14 +197,34 @@ func (s *LicenseService) EnsureInstallID(ctx context.Context) error {
 }
 
 // InstallID implements license.InstallIDProvider by reading the installation ID from the system configuration table.
-// An empty string lets the manager use the configured value.
+// A cached ID is used if the database becomes temporarily unavailable, preventing a transient outage from invalidating an install-bound license.
 func (s *LicenseService) InstallID() (string, error) {
-	return s.getConfig(context.Background(), configKeyInstallID)
+	id, err := s.getConfig(context.Background(), configKeyInstallID)
+	if err != nil {
+		if cached := s.cachedInstallID(); cached != "" {
+			return cached, nil
+		}
+		return "", err
+	}
+	s.setInstallIDCache(id)
+	return id, nil
+}
+
+func (s *LicenseService) cachedInstallID() string {
+	s.installIDMu.RLock()
+	defer s.installIDMu.RUnlock()
+	return s.installIDCache
+}
+
+func (s *LicenseService) setInstallIDCache(id string) {
+	s.installIDMu.Lock()
+	s.installIDCache = id
+	s.installIDMu.Unlock()
 }
 
 // installID reads the installation ID and returns an empty string on failure.
-func (s *LicenseService) installID(ctx context.Context) string {
-	id, err := s.getConfig(ctx, configKeyInstallID)
+func (s *LicenseService) installID(_ context.Context) string {
+	id, err := s.InstallID()
 	if err != nil {
 		return ""
 	}

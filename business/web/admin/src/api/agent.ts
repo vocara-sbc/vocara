@@ -89,7 +89,15 @@ export function bindAgentDn(id: number, dn: string) {
   })
 }
 
-// 配置座席技能（覆盖式：后端先清空再按 skill_items 重建）
+// 查询座席已配置的技能组
+export function getAgentSkills(id: number) {
+  return request<SkillGroupAgent[]>({
+    url: `/v1/admin/agents/${id}/skill`,
+    method: 'get',
+  })
+}
+
+// 配置座席技能（覆盖式：后端先清空再按 skill_items 重建；传空数组可清空）
 export function updateAgentSkill(id: number, skillItems: Array<{ skill_id: number; skill_level: number }>) {
   return request({
     url: `/v1/admin/agents/${id}/skill`,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -230,6 +231,7 @@ func main() {
 	defer cancel()
 
 	go startExpiredSessionScanner(ctx, rdb, sessionSvc, getScanInterval(cfg))
+	go subscribeAgentSkillChanges(ctx, rdb, agentSvc)
 
 	// 12. Shut down gracefully.
 	go func() {
@@ -340,6 +342,42 @@ func registerRoutes(
 		internalGroup.POST("/agent/session", manageHandler.EstablishSession)
 		internalGroup.POST("/agent/session/refresh", manageHandler.RefreshSession)
 		internalGroup.POST("/agent/session/delete", manageHandler.DeleteSession)
+	}
+}
+
+// subscribeAgentSkillChanges refreshes online sessions immediately after admin
+// replaces skill assignments. Redis automatically reconnects after outages.
+func subscribeAgentSkillChanges(ctx context.Context, rdb redis.UniversalClient, agentSvc *service.AgentService) {
+	pubsub := rdb.Subscribe(ctx, eventbus.AgentSkillsChangedChannel)
+	defer func() { _ = pubsub.Close() }()
+	ch := pubsub.Channel()
+	logger.Info("agent skill change subscriber started",
+		zap.String("channel", eventbus.AgentSkillsChangedChannel))
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case msg, ok := <-ch:
+			if !ok {
+				return
+			}
+			var evt eventbus.AgentSkillsChangedEvent
+			if err := json.Unmarshal([]byte(msg.Payload), &evt); err != nil {
+				logger.Warn("invalid agent skill change event", zap.Error(err))
+				continue
+			}
+			if evt.AgentID == "" || evt.TenantID == "" {
+				logger.Warn("incomplete agent skill change event", zap.Any("event", evt))
+				continue
+			}
+			if err := agentSvc.RefreshSkillsFromDB(ctx, evt.TenantID, evt.AgentID); err != nil {
+				logger.Warn("refresh agent skills after admin change failed; will retry on session establish",
+					zap.String("tenant_id", evt.TenantID),
+					zap.String("agent_id", evt.AgentID),
+					zap.Error(err))
+			}
+		}
 	}
 }
 

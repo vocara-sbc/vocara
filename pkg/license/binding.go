@@ -56,21 +56,38 @@ func (m *Manager) currentFingerprint() string {
 }
 
 // resolveInstallID resolves the installation identifier, preferring the injected provider and then using the configured value.
+// The last successfully resolved ID is reused when Redis or the database is temporarily unavailable.
 func (m *Manager) resolveInstallID() (string, error) {
 	m.mu.RLock()
 	provider := m.installProvider
 	m.mu.RUnlock()
 	if provider != nil {
 		id, err := provider.InstallID()
-		if err != nil {
-			return "", fmt.Errorf("读取安装标识失败: %w", err)
-		}
-		if id != "" {
+		if err == nil && id != "" {
+			m.mu.Lock()
+			m.installIDCache = id
+			m.mu.Unlock()
 			return id, nil
+		}
+		if err != nil && m.installID == "" {
+			m.mu.RLock()
+			cached := m.installIDCache
+			m.mu.RUnlock()
+			if cached != "" {
+				return cached, nil
+			}
+			return "", fmt.Errorf("读取安装标识失败: %w", err)
 		}
 	}
 	if m.installID != "" {
 		return m.installID, nil
+	}
+
+	m.mu.RLock()
+	cached := m.installIDCache
+	m.mu.RUnlock()
+	if cached != "" {
+		return cached, nil
 	}
 	return "", fmt.Errorf("install 模式需要安装标识，请配置 license.install_id 或由系统提供")
 }

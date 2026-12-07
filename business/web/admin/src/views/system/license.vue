@@ -136,6 +136,7 @@ import {
   getLicenseInfo,
   importLicense,
   reloadLicense,
+  notifyLicenseChanged,
   type LicenseInfo,
 } from '@/api/license'
 
@@ -252,6 +253,19 @@ async function handleFilePick(options: any) {
   licenseText.value = await file.text()
 }
 
+function reportLicenseState(result: LicenseInfo, successText: string) {
+  if (result.state === 'valid' || result.state === 'expiring') {
+    message.success(successText)
+    return
+  }
+  const detail = result.message || '授权已保存，但当前不可用，请核对有效期、系统时间和安装标识。'
+  if (result.state === 'grace') {
+    message.warning(detail)
+  } else {
+    message.error(detail)
+  }
+}
+
 async function handleImport() {
   const content = licenseText.value.trim()
   if (!content) {
@@ -260,9 +274,11 @@ async function handleImport() {
   }
   importing.value = true
   try {
-    info.value = await importLicense(content)
-    message.success('授权已更新并生效')
+    const result = await importLicense(content)
+    info.value = result
+    notifyLicenseChanged()
     importVisible.value = false
+    reportLicenseState(result, '授权已更新并生效')
   } catch {
     // 错误提示由请求拦截器统一处理
   } finally {
@@ -273,8 +289,10 @@ async function handleImport() {
 async function handleReload() {
   reloading.value = true
   try {
-    info.value = await reloadLicense()
-    message.success('已从磁盘重新加载授权')
+    const result = await reloadLicense()
+    info.value = result
+    notifyLicenseChanged()
+    reportLicenseState(result, '已从数据库重新加载授权')
   } catch {
     // 错误提示由请求拦截器统一处理
   } finally {
