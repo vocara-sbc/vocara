@@ -1,9 +1,5 @@
 <template>
   <div class="outbound-page">
-    <n-alert type="warning" :show-icon="true" class="stage-alert">
-      当前开放任务配置和名单导入；批量外呼调度将在下一阶段接入，尚未发起呼叫
-    </n-alert>
-
     <n-card :bordered="false" class="search-card">
       <n-form :model="queryForm" inline label-placement="left" label-width="70" size="medium">
         <n-form-item label="关键字">
@@ -793,11 +789,8 @@ onMounted(() => {
 .outbound-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   height: 100%;
-}
-.stage-alert {
-  flex-shrink: 0;
 }
 .search-card :deep(.n-card-content) {
   padding-bottom: 8px;
