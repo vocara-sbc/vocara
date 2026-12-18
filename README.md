@@ -1,5 +1,7 @@
 # Vocara Call Center System
 
+[简体中文](README.zh-CN.md)
+
 > Vocal + Atelier — a professional voice workshop
 
 Vocara is an enterprise-grade intelligent call center system that provides an
@@ -29,6 +31,14 @@ machine or a Kubernetes cluster in one step.
 - **Reports**: multi-dimensional traffic statistics by agent, queue, and line, with trend analysis and real-time dashboards.
 - **Multi-tenancy**: tenant-isolated data, with events and CDRs partitioned by tenant.
 
+### Intelligent Robot
+
+- **Robot administration**: manage robots, published flows, outbound tasks, and call lists under the Intelligent Robot menu.
+- **Flow editor**: arrange nodes as a vertical flow tree with a right-side configuration panel, draft saves, published versions, and version history.
+- **Handoff**: transfer nodes and flow-level global handoff send callers to a selected ACD queue and, when required, a skill group.
+- **Telephone preview**: call through the current unsaved canvas via robotctl, FreeSWITCH, and the voice runtime.
+- **Inbound robot reception**: associate an access number with a robot bound to a published flow.
+
 ### Endpoints & Security
 
 - **WebRTC softphone**: take and place calls from the browser, no hardware handset required.
@@ -43,10 +53,33 @@ machine or a Kubernetes cluster in one step.
 | Redis | 7 | Cache and real-time agent state |
 | NATS JetStream | 2.10 | Event messaging |
 | FreeSWITCH | 1.10.x | SIP and media handling |
+| FunASR | WebSocket service | Robot speech recognition |
+| Piper | HTTP service | Robot speech synthesis |
 
 > Under Kubernetes deployment, MySQL, Redis, and NATS are provided by the
 > manifests; for single-machine deployment, prepare these dependencies
 > yourself, with FreeSWITCH deployed and integrated by your implementation team.
+
+## Development Workspace
+
+From the workspace root on Windows:
+
+```bat
+vocara\run.cmd
+```
+
+The unified entry starts the five backend services, the Vite administration frontend, and the four robot voice components. Open <https://localhost:5173> and accept the self-signed certificate for the development server.
+
+From this directory in Git Bash:
+
+```bash
+./run.sh dev
+./run.sh robot status
+./run.sh robot restart
+./run.sh stop
+```
+
+The default `local` profile uses `config.local.yaml`; `standard` selects the standard local configuration. Robot logs are under `logs/robot/`, and `./run.sh dev core` starts only the robot voice components.
 
 ## Installation
 
@@ -72,7 +105,7 @@ single-machine**, and **Kubernetes cluster**.
 
 ### Option 3: Kubernetes cluster
 
-Apply the manifests under `deploy/k8s/` in order:
+Apply the manifests under `deploy/k8s/` in order. Initialize the database with `db/migrations/001_init_schema.sql` followed by `db/migrations/002_robot_integration.sql`; do not replay the destructive initialization script or non-idempotent ALTER statements on a live database.
 
 ```bash
 cd deploy/k8s
@@ -86,6 +119,11 @@ kubectl apply -f vocara-agentcenter.yaml
 kubectl apply -f vocara-acd.yaml
 kubectl apply -f vocara-callctrl.yaml
 kubectl apply -f vocara-push.yaml
+kubectl apply -f robot-configmap.yaml
+kubectl apply -f vocara-dialog-engine.yaml
+kubectl apply -f vocara-voice-runtime.yaml
+kubectl apply -f vocara-media-gateway.yaml
+kubectl apply -f vocara-robotctl.yaml
 kubectl apply -f freeswitch-sbc.yaml
 kubectl apply -f freeswitch-agent.yaml
 kubectl apply -f vocara-web.yaml
@@ -99,5 +137,8 @@ See [deploy/k8s/README.md](deploy/k8s/README.md) for full steps, configuration, 
 
 | Document | Description |
 |------|------|
+| [简体中文说明](README.zh-CN.md) | 中文功能、开发启动、数据库和部署说明 |
 | [Package guide](deploy/README.md) | `dist/` layout and single-machine usage |
 | [Kubernetes deployment](deploy/k8s/README.md) | Cluster deployment steps, configuration, scaling, and FAQ |
+| [Core modules](../core/README.md) | callctrl, robot voice components, builds, and FreeSWITCH assets |
+| [Task plan](TASK_PLAN.md) | Implementation status, decisions, known issues, and verification boundaries |

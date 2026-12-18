@@ -36,6 +36,15 @@ const (
 	// ========== Inbound admission ==========
 	PermMenuAdmit = "menu:admit:view"
 
+	// ========== Intelligent robots ==========
+	PermMenuOutboundTask       = "menu:outbound_task:view"
+	PermMenuRobot              = "menu:robot:view"
+	PermMenuRobotFlow          = "menu:robot_flow:view"
+	PermActionOutboundTaskEdit = "action:outbound_task:edit"
+	PermActionRobotEdit        = "action:robot:edit"
+	PermActionRobotFlowEdit    = "action:robot_flow:edit"
+	PermActionRobotFlowPublish = "action:robot_flow:publish"
+
 	// ========== Call records ==========
 	PermMenuRecordInbound  = "menu:record:inbound"  // Inbound records
 	PermMenuRecordOutbound = "menu:record:outbound" // Outbound records
@@ -84,6 +93,14 @@ var rolePermissions = map[string][]string{
 		PermMenuQueueMonitor,
 		// Inbound admission
 		PermMenuAdmit,
+		// Intelligent robot configuration and outbound task preparation.
+		PermMenuOutboundTask,
+		PermMenuRobot,
+		PermMenuRobotFlow,
+		PermActionOutboundTaskEdit,
+		PermActionRobotEdit,
+		PermActionRobotFlowEdit,
+		PermActionRobotFlowPublish,
 		// Call records
 		PermMenuRecordInbound,
 		PermMenuRecordOutbound,
@@ -119,6 +136,14 @@ var rolePermissions = map[string][]string{
 		PermMenuQueueMonitor,
 		// Inbound admission
 		PermMenuAdmit,
+		// Intelligent robot configuration and outbound task preparation.
+		PermMenuOutboundTask,
+		PermMenuRobot,
+		PermMenuRobotFlow,
+		PermActionOutboundTaskEdit,
+		PermActionRobotEdit,
+		PermActionRobotFlowEdit,
+		PermActionRobotFlowPublish,
 		// Call records
 		PermMenuRecordInbound,
 		PermMenuRecordOutbound,

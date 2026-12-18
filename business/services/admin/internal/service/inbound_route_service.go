@@ -23,6 +23,7 @@ import (
 type InboundRouteService struct {
 	routeRepo *repository.InboundRouteRepository
 	queueRepo *repository.QueueRepository
+	robotRepo *repository.RobotRepository
 	// eventPub optionally publishes events so callctrl refreshes its inbound route cache immediately.
 	eventPub eventbus.Publisher
 }
@@ -32,6 +33,7 @@ func NewInboundRouteService() *InboundRouteService {
 	return &InboundRouteService{
 		routeRepo: repository.NewInboundRouteRepository(),
 		queueRepo: repository.NewQueueRepository(),
+		robotRepo: repository.NewRobotRepository(),
 	}
 }
 
@@ -70,6 +72,8 @@ type InboundRouteSaveDTO struct {
 	WaitSound      string `json:"wait_sound"`
 	QueueID        uint64 `json:"queue_id"`
 	SkillGroupID   uint64 `json:"skill_group_id"`
+	TargetType     int    `json:"target_type"`
+	RobotID        uint64 `json:"robot_id"`
 	WorkTimeType   int    `json:"work_time_type"`
 	WorkTimeConfig string `json:"work_time_config"`
 	HolidayIDs     string `json:"holiday_ids"`
@@ -90,6 +94,8 @@ type InboundRouteUpdateDTO struct {
 	WaitSound      string `json:"wait_sound"`
 	QueueID        uint64 `json:"queue_id"`
 	SkillGroupID   uint64 `json:"skill_group_id"`
+	TargetType     int    `json:"target_type"`
+	RobotID        uint64 `json:"robot_id"`
 	WorkTimeType   int    `json:"work_time_type"`
 	WorkTimeConfig string `json:"work_time_config"`
 	HolidayIDs     string `json:"holiday_ids"`
@@ -103,11 +109,21 @@ type InboundRouteUpdateDTO struct {
 
 // InboundRouteItem is the internal API inbound route structure returned to callctrl.
 type InboundRouteItem struct {
-	DID          string `json:"did"`
-	QueueID      int64  `json:"queue_id"`
-	SkillGroupID int64  `json:"skill_group_id"`
-	TenantID     uint64 `json:"tenant_id"`
-	RouteID      uint64 `json:"route_id"`
+	DID                 string `json:"did"`
+	QueueID             int64  `json:"queue_id"`
+	SkillGroupID        int64  `json:"skill_group_id"`
+	TenantID            uint64 `json:"tenant_id"`
+	RouteID             uint64 `json:"route_id"`
+	TargetType          int    `json:"target_type"`
+	RobotID             uint64 `json:"robot_id"`
+	RobotFlowID         string `json:"robot_flow_id,omitempty"`
+	RobotFlowVersionID  uint64 `json:"robot_flow_version_id,omitempty"`
+	RobotFlowVersion    string `json:"robot_flow_version,omitempty"`
+	RobotDefaultQueueID uint64 `json:"robot_default_queue_id,omitempty"`
+	RobotDefaultSkillID uint64 `json:"robot_default_skill_group_id,omitempty"`
+	HandoffTimeoutSec   int    `json:"handoff_timeout_sec,omitempty"`
+	NoAgentAction       string `json:"no_agent_action,omitempty"`
+	NoAgentTarget       string `json:"no_agent_target,omitempty"`
 }
 
 // ListInboundRoutes returns enabled inbound reception DID routes across all tenants for the internal API.
@@ -118,6 +134,40 @@ func (s *InboundRouteService) ListInboundRoutes(ctx context.Context) ([]*Inbound
 	}
 	items := make([]*InboundRouteItem, 0, len(admits))
 	for _, a := range admits {
+		targetType := a.TargetType
+		if targetType == 0 {
+			targetType = 1
+		}
+		item := &InboundRouteItem{
+			DID:        a.DID,
+			TenantID:   a.TenantID,
+			RouteID:    a.ID,
+			TargetType: targetType,
+			RobotID:    a.RobotID,
+		}
+		if targetType == 2 {
+			robot, robotErr := s.robotRepo.GetByID(ctx, a.TenantID, a.RobotID)
+			if robotErr != nil {
+				logger.WarnCtx(ctx, "robot inbound route has no usable robot",
+					zap.Uint64("route_id", a.ID), zap.String("did", a.DID),
+					zap.Uint64("robot_id", a.RobotID), zap.Error(robotErr))
+			} else if robot.Status != 1 {
+				logger.WarnCtx(ctx, "robot inbound route references a disabled robot",
+					zap.Uint64("route_id", a.ID), zap.Uint64("robot_id", a.RobotID))
+			} else {
+				item.RobotFlowID = robot.FlowID
+				item.RobotFlowVersionID = robot.FlowVersionID
+				item.RobotFlowVersion = robot.FlowVersion
+				item.RobotDefaultQueueID = robot.DefaultQueueID
+				item.RobotDefaultSkillID = robot.DefaultSkillGroupID
+				item.HandoffTimeoutSec = robot.HandoffTimeoutSec
+				item.NoAgentAction = robot.NoAgentAction
+				item.NoAgentTarget = robot.NoAgentTarget
+			}
+			items = append(items, item)
+			continue
+		}
+
 		skillGroupID := a.SkillGroupID
 		if skillGroupID == 0 && a.QueueID > 0 {
 			// Older routes allowed an empty skill group. A queue with exactly
@@ -140,13 +190,9 @@ func (s *InboundRouteService) ListInboundRoutes(ctx context.Context) ([]*Inbound
 					zap.Error(queueErr))
 			}
 		}
-		items = append(items, &InboundRouteItem{
-			DID:          a.DID,
-			QueueID:      int64(a.QueueID),
-			SkillGroupID: int64(skillGroupID),
-			TenantID:     a.TenantID,
-			RouteID:      a.ID,
-		})
+		item.QueueID = int64(a.QueueID)
+		item.SkillGroupID = int64(skillGroupID)
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -190,6 +236,54 @@ func (s *InboundRouteService) GetByID(ctx context.Context, tenantID, id uint64) 
 	return s.routeRepo.GetByID(ctx, tenantID, id)
 }
 
+// resolveReceptionTarget validates the two mutually exclusive DID targets.
+// target_type defaults to 1 so every existing manual route keeps its behavior.
+func (s *InboundRouteService) resolveReceptionTarget(
+	ctx context.Context,
+	tenantID uint64,
+	targetType int,
+	queueID, skillGroupID, robotID uint64,
+) (*model.Queue, uint64, int, uint64, error) {
+	if targetType == 0 {
+		targetType = 1
+	}
+	switch targetType {
+	case 1:
+		if queueID == 0 {
+			return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("请选择目标队列")
+		}
+		queue, err := s.queueRepo.GetByID(ctx, tenantID, queueID)
+		if err != nil {
+			return nil, 0, targetType, 0, err
+		}
+		resolvedSkill, err := resolveRouteSkillGroup(queue, skillGroupID)
+		if err != nil {
+			return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail(err.Error())
+		}
+		return queue, resolvedSkill, targetType, 0, nil
+	case 2:
+		if robotID == 0 {
+			return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("请选择接待机器人")
+		}
+		robot, err := s.robotRepo.GetByID(ctx, tenantID, robotID)
+		if err != nil {
+			if err == errors.ErrNotFound {
+				return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("所选机器人不存在")
+			}
+			return nil, 0, targetType, 0, err
+		}
+		if robot.Status != 1 {
+			return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("所选机器人已停用")
+		}
+		if robot.FlowID == "" || robot.FlowVersionID == 0 {
+			return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("所选机器人尚未绑定有效话术版本")
+		}
+		return nil, 0, targetType, robotID, nil
+	default:
+		return nil, 0, targetType, 0, errors.ErrParamInvalid.WithDetail("接待目标类型只能是人工队列或机器人")
+	}
+}
+
 // Create creates an inbound reception configuration.
 func (s *InboundRouteService) Create(ctx context.Context, tenantID uint64, dto *InboundRouteSaveDTO) (*model.InboundRoute, error) {
 	if dto.RouteName == "" || dto.RouteCode == "" {
@@ -208,18 +302,17 @@ func (s *InboundRouteService) Create(ctx context.Context, tenantID uint64, dto *
 		return nil, err
 	}
 
-	// The queue is required by the call-control enqueue path. Resolve an
-	// omitted skill only when the queue has exactly one associated skill.
-	if dto.QueueID == 0 {
-		return nil, errors.ErrParamInvalid.WithDetail("请选择目标队列")
-	}
-	queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
+	queue, skillGroupID, targetType, robotID, err := s.resolveReceptionTarget(
+		ctx, tenantID, dto.TargetType, dto.QueueID, dto.SkillGroupID, dto.RobotID,
+	)
 	if err != nil {
 		return nil, err
 	}
-	skillGroupID, err := resolveRouteSkillGroup(queue, dto.SkillGroupID)
-	if err != nil {
-		return nil, errors.ErrParamInvalid.WithDetail(err.Error())
+	queueName := ""
+	queueID := uint64(0)
+	if queue != nil {
+		queueID = queue.ID
+		queueName = queue.QueueName
 	}
 
 	config := &model.InboundRoute{
@@ -231,9 +324,11 @@ func (s *InboundRouteService) Create(ctx context.Context, tenantID uint64, dto *
 		DID:            dto.DID,
 		WelcomeSound:   dto.WelcomeSound,
 		WaitSound:      dto.WaitSound,
-		QueueID:        dto.QueueID,
-		QueueName:      queue.QueueName,
+		QueueID:        queueID,
+		QueueName:      queueName,
 		SkillGroupID:   skillGroupID,
+		TargetType:     targetType,
+		RobotID:        robotID,
 		WorkTimeType:   dto.WorkTimeType,
 		WorkTimeConfig: dto.WorkTimeConfig,
 		HolidayIDs:     dto.HolidayIDs,
@@ -272,25 +367,28 @@ func (s *InboundRouteService) Update(ctx context.Context, tenantID uint64, dto *
 		return err
 	}
 
-	if dto.QueueID == 0 {
-		return errors.ErrParamInvalid.WithDetail("请选择目标队列")
-	}
-	queue, err := s.queueRepo.GetByID(ctx, tenantID, dto.QueueID)
+	queue, skillGroupID, targetType, robotID, err := s.resolveReceptionTarget(
+		ctx, tenantID, dto.TargetType, dto.QueueID, dto.SkillGroupID, dto.RobotID,
+	)
 	if err != nil {
 		return err
 	}
-	skillGroupID, err := resolveRouteSkillGroup(queue, dto.SkillGroupID)
-	if err != nil {
-		return errors.ErrParamInvalid.WithDetail(err.Error())
+	queueName := ""
+	queueID := uint64(0)
+	if queue != nil {
+		queueID = queue.ID
+		queueName = queue.QueueName
 	}
-	config.QueueName = queue.QueueName
+	config.QueueName = queueName
 
 	config.RouteName = dto.RouteName
 	config.DID = dto.DID
 	config.WelcomeSound = dto.WelcomeSound
 	config.WaitSound = dto.WaitSound
-	config.QueueID = dto.QueueID
+	config.QueueID = queueID
 	config.SkillGroupID = skillGroupID
+	config.TargetType = targetType
+	config.RobotID = robotID
 	config.WorkTimeType = dto.WorkTimeType
 	config.WorkTimeConfig = dto.WorkTimeConfig
 	config.HolidayIDs = dto.HolidayIDs

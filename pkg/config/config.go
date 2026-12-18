@@ -7,33 +7,35 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
 
 // Config is the application's overall configuration.
 type Config struct {
-	App      AppConfig      `mapstructure:"app" json:"app"`
-	Server   ServerConfig   `mapstructure:"server" json:"server"`
-	MySQL    MySQLConfig    `mapstructure:"mysql" json:"mysql"`
-	Redis    RedisConfig    `mapstructure:"redis" json:"redis"`
-	NATS     NATSConfig     `mapstructure:"nats" json:"nats"`
-	Log      LogConfig      `mapstructure:"log" json:"log"`
+	App        AppConfig        `mapstructure:"app" json:"app"`
+	Server     ServerConfig     `mapstructure:"server" json:"server"`
+	MySQL      MySQLConfig      `mapstructure:"mysql" json:"mysql"`
+	Redis      RedisConfig      `mapstructure:"redis" json:"redis"`
+	NATS       NATSConfig       `mapstructure:"nats" json:"nats"`
+	Log        LogConfig        `mapstructure:"log" json:"log"`
 	ESL        ESLConfig        `mapstructure:"esl" json:"esl"`
 	CallCtrl   CallCtrlConfig   `mapstructure:"callctrl" json:"callctrl"`
 	FSDialplan FSDialplanConfig `mapstructure:"fs_dialplan" json:"fs_dialplan"`
 	ACD        ACDConfig        `mapstructure:"acd" json:"acd"`
-	Push     PushConfig     `mapstructure:"push" json:"push"`
-	License  LicenseConfig  `mapstructure:"license" json:"license"`
+	Push       PushConfig       `mapstructure:"push" json:"push"`
+	License    LicenseConfig    `mapstructure:"license" json:"license"`
+	Preview    PreviewConfig    `mapstructure:"preview" json:"preview"`
 }
 
 // AppConfig contains basic application configuration.
 type AppConfig struct {
-	Name      string `mapstructure:"name" json:"name"`           // Application name
-	Version   string `mapstructure:"version" json:"version"`     // Application version
-	Env       string `mapstructure:"env" json:"env"`             // Runtime environment: dev/test/prod
-	SecretKey string `mapstructure:"secret_key" json:"-"`        // Secret key
-	Timezone  string `mapstructure:"timezone" json:"timezone"`   // Time zone
+	Name      string `mapstructure:"name" json:"name"`         // Application name
+	Version   string `mapstructure:"version" json:"version"`   // Application version
+	Env       string `mapstructure:"env" json:"env"`           // Runtime environment: dev/test/prod
+	SecretKey string `mapstructure:"secret_key" json:"-"`      // Secret key
+	Timezone  string `mapstructure:"timezone" json:"timezone"` // Time zone
 }
 
 // ServerConfig contains HTTP service configuration.
@@ -50,22 +52,22 @@ type ServerConfig struct {
 
 // MySQLConfig contains MySQL database configuration.
 type MySQLConfig struct {
-	Host            string `mapstructure:"host" json:"host"`                          // Host address
-	Port            int    `mapstructure:"port" json:"port"`                          // Port
-	User            string `mapstructure:"user" json:"user"`                          // Username
-	Password        string `mapstructure:"password" json:"-"`                         // Password
-	Database        string `mapstructure:"database" json:"database"`                  // Database name
-	Charset         string `mapstructure:"charset" json:"charset"`                    // Character set
-	Collation       string `mapstructure:"collation" json:"collation"`                // Collation
-	ParseTime       bool   `mapstructure:"parse_time" json:"parse_time"`              // Parse time values
-	Loc             string `mapstructure:"loc" json:"loc"`                            // Time zone
-	MaxIdleConns    int    `mapstructure:"max_idle_conns" json:"max_idle_conns"`      // Maximum idle connections
-	MaxOpenConns    int    `mapstructure:"max_open_conns" json:"max_open_conns"`      // Maximum open connections
-	ConnMaxLifetime int    `mapstructure:"conn_max_lifetime" json:"conn_max_lifetime"` // Maximum connection lifetime in minutes
+	Host            string `mapstructure:"host" json:"host"`                             // Host address
+	Port            int    `mapstructure:"port" json:"port"`                             // Port
+	User            string `mapstructure:"user" json:"user"`                             // Username
+	Password        string `mapstructure:"password" json:"-"`                            // Password
+	Database        string `mapstructure:"database" json:"database"`                     // Database name
+	Charset         string `mapstructure:"charset" json:"charset"`                       // Character set
+	Collation       string `mapstructure:"collation" json:"collation"`                   // Collation
+	ParseTime       bool   `mapstructure:"parse_time" json:"parse_time"`                 // Parse time values
+	Loc             string `mapstructure:"loc" json:"loc"`                               // Time zone
+	MaxIdleConns    int    `mapstructure:"max_idle_conns" json:"max_idle_conns"`         // Maximum idle connections
+	MaxOpenConns    int    `mapstructure:"max_open_conns" json:"max_open_conns"`         // Maximum open connections
+	ConnMaxLifetime int    `mapstructure:"conn_max_lifetime" json:"conn_max_lifetime"`   // Maximum connection lifetime in minutes
 	ConnMaxIdleTime int    `mapstructure:"conn_max_idle_time" json:"conn_max_idle_time"` // Maximum connection idle time in minutes
-	AutoMigrate     bool   `mapstructure:"auto_migrate" json:"auto_migrate"`          // Automatic migration
-	SlowThreshold   int    `mapstructure:"slow_threshold" json:"slow_threshold"`      // Slow query threshold in milliseconds
-	LogLevel        string `mapstructure:"log_level" json:"log_level"`                // Log level: silent/error/warn/info
+	AutoMigrate     bool   `mapstructure:"auto_migrate" json:"auto_migrate"`             // Automatic migration
+	SlowThreshold   int    `mapstructure:"slow_threshold" json:"slow_threshold"`         // Slow query threshold in milliseconds
+	LogLevel        string `mapstructure:"log_level" json:"log_level"`                   // Log level: silent/error/warn/info
 }
 
 // DSN returns the MySQL connection string.
@@ -77,20 +79,20 @@ func (m *MySQLConfig) DSN() string {
 
 // RedisConfig contains Redis configuration.
 type RedisConfig struct {
-	Mode          string `mapstructure:"mode" json:"mode"`                    // Mode: single/cluster/sentinel
-	Addrs         string `mapstructure:"addrs" json:"addrs"`                  // Comma-separated address list
-	Username      string `mapstructure:"username" json:"username"`            // Username
-	Password      string `mapstructure:"password" json:"-"`                   // Password
-	DB            int    `mapstructure:"db" json:"db"`                        // Database number
-	MasterName    string `mapstructure:"master_name" json:"master_name"`      // Sentinel master node name
-	PoolSize      int    `mapstructure:"pool_size" json:"pool_size"`          // Connection pool size
-	MinIdleConns  int    `mapstructure:"min_idle_conns" json:"min_idle_conns"` // Minimum idle connections
-	MaxRetries    int    `mapstructure:"max_retries" json:"max_retries"`      // Maximum retries
-	DialTimeout   int    `mapstructure:"dial_timeout" json:"dial_timeout"`    // Connection timeout in milliseconds
-	ReadTimeout   int    `mapstructure:"read_timeout" json:"read_timeout"`    // Read timeout in milliseconds
-	WriteTimeout  int    `mapstructure:"write_timeout" json:"write_timeout"`  // Write timeout in milliseconds
-	PoolTimeout   int    `mapstructure:"pool_timeout" json:"pool_timeout"`    // Connection pool timeout in milliseconds
-	IdleTimeout   int    `mapstructure:"idle_timeout" json:"idle_timeout"`    // Idle timeout in seconds
+	Mode          string `mapstructure:"mode" json:"mode"`                       // Mode: single/cluster/sentinel
+	Addrs         string `mapstructure:"addrs" json:"addrs"`                     // Comma-separated address list
+	Username      string `mapstructure:"username" json:"username"`               // Username
+	Password      string `mapstructure:"password" json:"-"`                      // Password
+	DB            int    `mapstructure:"db" json:"db"`                           // Database number
+	MasterName    string `mapstructure:"master_name" json:"master_name"`         // Sentinel master node name
+	PoolSize      int    `mapstructure:"pool_size" json:"pool_size"`             // Connection pool size
+	MinIdleConns  int    `mapstructure:"min_idle_conns" json:"min_idle_conns"`   // Minimum idle connections
+	MaxRetries    int    `mapstructure:"max_retries" json:"max_retries"`         // Maximum retries
+	DialTimeout   int    `mapstructure:"dial_timeout" json:"dial_timeout"`       // Connection timeout in milliseconds
+	ReadTimeout   int    `mapstructure:"read_timeout" json:"read_timeout"`       // Read timeout in milliseconds
+	WriteTimeout  int    `mapstructure:"write_timeout" json:"write_timeout"`     // Write timeout in milliseconds
+	PoolTimeout   int    `mapstructure:"pool_timeout" json:"pool_timeout"`       // Connection pool timeout in milliseconds
+	IdleTimeout   int    `mapstructure:"idle_timeout" json:"idle_timeout"`       // Idle timeout in seconds
 	IdleCheckFreq int    `mapstructure:"idle_check_freq" json:"idle_check_freq"` // Idle check frequency in seconds
 }
 
@@ -104,17 +106,17 @@ func (r *RedisConfig) AddrList() []string {
 
 // NATSConfig contains NATS message queue configuration.
 type NATSConfig struct {
-	URLs          string `mapstructure:"urls" json:"urls"`                      // Comma-separated NATS server address list
-	User          string `mapstructure:"user" json:"user"`                      // Username
-	Password      string `mapstructure:"password" json:"-"`                     // Password
-	Token         string `mapstructure:"token" json:"-"`                        // Token
-	ReconnectWait int    `mapstructure:"reconnect_wait" json:"reconnect_wait"`  // Reconnect wait time in seconds
-	MaxReconnect  int    `mapstructure:"max_reconnect" json:"max_reconnect"`    // Maximum reconnection attempts
-	ReconnectBuf  int    `mapstructure:"reconnect_buf" json:"reconnect_buf"`    // Reconnect buffer size in bytes
-	Timeout       int    `mapstructure:"timeout" json:"timeout"`                // Connection timeout in seconds
-	FlushTimeout  int    `mapstructure:"flush_timeout" json:"flush_timeout"`    // Flush timeout in seconds
-	ClusterID     string `mapstructure:"cluster_id" json:"cluster_id"`          // Cluster ID
-	ClientID      string `mapstructure:"client_id" json:"client_id"`            // Client ID
+	URLs          string `mapstructure:"urls" json:"urls"`                     // Comma-separated NATS server address list
+	User          string `mapstructure:"user" json:"user"`                     // Username
+	Password      string `mapstructure:"password" json:"-"`                    // Password
+	Token         string `mapstructure:"token" json:"-"`                       // Token
+	ReconnectWait int    `mapstructure:"reconnect_wait" json:"reconnect_wait"` // Reconnect wait time in seconds
+	MaxReconnect  int    `mapstructure:"max_reconnect" json:"max_reconnect"`   // Maximum reconnection attempts
+	ReconnectBuf  int    `mapstructure:"reconnect_buf" json:"reconnect_buf"`   // Reconnect buffer size in bytes
+	Timeout       int    `mapstructure:"timeout" json:"timeout"`               // Connection timeout in seconds
+	FlushTimeout  int    `mapstructure:"flush_timeout" json:"flush_timeout"`   // Flush timeout in seconds
+	ClusterID     string `mapstructure:"cluster_id" json:"cluster_id"`         // Cluster ID
+	ClientID      string `mapstructure:"client_id" json:"client_id"`           // Client ID
 }
 
 // URLList returns the NATS address list.
@@ -127,15 +129,15 @@ func (n *NATSConfig) URLList() []string {
 
 // LogConfig contains logging configuration.
 type LogConfig struct {
-	Level      string `mapstructure:"level" json:"level"`            // Log level: debug/info/warn/error/fatal/panic
-	Format     string `mapstructure:"format" json:"format"`          // Output format: json/console
-	Output     string `mapstructure:"output" json:"output"`          // Output mode: stdout/file/both
-	FilePath   string `mapstructure:"file_path" json:"file_path"`    // Log file path
-	MaxSize    int    `mapstructure:"max_size" json:"max_size"`      // Maximum size of each file in MB
-	MaxAge     int    `mapstructure:"max_age" json:"max_age"`        // File retention period in days
+	Level      string `mapstructure:"level" json:"level"`             // Log level: debug/info/warn/error/fatal/panic
+	Format     string `mapstructure:"format" json:"format"`           // Output format: json/console
+	Output     string `mapstructure:"output" json:"output"`           // Output mode: stdout/file/both
+	FilePath   string `mapstructure:"file_path" json:"file_path"`     // Log file path
+	MaxSize    int    `mapstructure:"max_size" json:"max_size"`       // Maximum size of each file in MB
+	MaxAge     int    `mapstructure:"max_age" json:"max_age"`         // File retention period in days
 	MaxBackups int    `mapstructure:"max_backups" json:"max_backups"` // Maximum number of backup files
-	Compress   bool   `mapstructure:"compress" json:"compress"`      // Whether to compress backups
-	Caller     bool   `mapstructure:"caller" json:"caller"`            // Whether to show the caller location
+	Compress   bool   `mapstructure:"compress" json:"compress"`       // Whether to compress backups
+	Caller     bool   `mapstructure:"caller" json:"caller"`           // Whether to show the caller location
 	CallerSkip int    `mapstructure:"caller_skip" json:"caller_skip"` // Number of call stack frames to skip
 }
 
@@ -148,23 +150,23 @@ type InboundRoute struct {
 
 // CallCtrlConfig contains configuration specific to the call control service.
 type CallCtrlConfig struct {
-	FSInstance              string          `mapstructure:"fs_instance" json:"fs_instance"`
-	ACDBaseURL              string          `mapstructure:"acd_base_url" json:"acd_base_url"`
+	FSInstance string `mapstructure:"fs_instance" json:"fs_instance"`
+	ACDBaseURL string `mapstructure:"acd_base_url" json:"acd_base_url"`
 	// AgentCenterBaseURL is the agent center address used to release an agent back to ready when ringing fails.
-	AgentCenterBaseURL      string          `mapstructure:"agentcenter_base_url" json:"agentcenter_base_url"`
+	AgentCenterBaseURL string `mapstructure:"agentcenter_base_url" json:"agentcenter_base_url"`
 	// AdminBaseURL is the admin backend address used to fetch inbound DID routes dynamically, with fallback to static InboundRoutes configuration when unreachable.
-	AdminBaseURL            string          `mapstructure:"admin_base_url" json:"admin_base_url"`
+	AdminBaseURL string `mapstructure:"admin_base_url" json:"admin_base_url"`
 	// RouteRefreshInterval is the inbound route cache refresh interval in seconds; the default is 60.
-	RouteRefreshInterval    int             `mapstructure:"route_refresh_interval" json:"route_refresh_interval"`
-	InboundRoutes           []InboundRoute  `mapstructure:"inbound_routes" json:"inbound_routes"`
-	DefaultGateway          string          `mapstructure:"default_gateway" json:"default_gateway"`
-	RecordDir               string          `mapstructure:"record_dir" json:"record_dir"`
-	RecordFormat            string          `mapstructure:"record_format" json:"record_format"`
-	MaxCallDuration         int             `mapstructure:"max_call_duration" json:"max_call_duration"`
-	DefaultOriginateTimeout int             `mapstructure:"default_originate_timeout" json:"default_originate_timeout"`
-	EventWorkerNum          int             `mapstructure:"event_worker_num" json:"event_worker_num"`
-	EventBufferSize         int             `mapstructure:"event_buffer_size" json:"event_buffer_size"`
-	CallEventNATSTopic      string          `mapstructure:"call_event_nats_topic" json:"call_event_nats_topic"`
+	RouteRefreshInterval    int            `mapstructure:"route_refresh_interval" json:"route_refresh_interval"`
+	InboundRoutes           []InboundRoute `mapstructure:"inbound_routes" json:"inbound_routes"`
+	DefaultGateway          string         `mapstructure:"default_gateway" json:"default_gateway"`
+	RecordDir               string         `mapstructure:"record_dir" json:"record_dir"`
+	RecordFormat            string         `mapstructure:"record_format" json:"record_format"`
+	MaxCallDuration         int            `mapstructure:"max_call_duration" json:"max_call_duration"`
+	DefaultOriginateTimeout int            `mapstructure:"default_originate_timeout" json:"default_originate_timeout"`
+	EventWorkerNum          int            `mapstructure:"event_worker_num" json:"event_worker_num"`
+	EventBufferSize         int            `mapstructure:"event_buffer_size" json:"event_buffer_size"`
+	CallEventNATSTopic      string         `mapstructure:"call_event_nats_topic" json:"call_event_nats_topic"`
 }
 
 // FSDialplanConfig contains configuration for dynamic FreeSWITCH dialplan delivery.
@@ -176,6 +178,17 @@ type FSDialplanConfig struct {
 	AgentExternal string `mapstructure:"agent_external" json:"agent_external"`
 	// Gateway is the carrier gateway name used by fs-sbc for outbound calls, defined in the fs-sbc external profile.
 	Gateway string `mapstructure:"gateway" json:"gateway"`
+}
+
+// PreviewConfig points admin at the robot voice control APIs used by the
+// flow editor's real phone preview. These are internal service addresses.
+type PreviewConfig struct {
+	DialogEngineURL string        `mapstructure:"dialog_engine_url" json:"dialog_engine_url"`
+	RobotCtlURL     string        `mapstructure:"robotctl_url" json:"robotctl_url"`
+	InternalToken   string        `mapstructure:"internal_token" json:"-"`
+	Timeout         time.Duration `mapstructure:"timeout" json:"timeout"`
+	CallGraphTTL    time.Duration `mapstructure:"call_graph_ttl" json:"call_graph_ttl"`
+	Context         string        `mapstructure:"context" json:"context"`
 }
 
 // PushConfig contains configuration specific to the push service.
@@ -198,29 +211,29 @@ type LicenseConfig struct {
 
 // ACDConfig contains configuration specific to the ACD queueing service.
 type ACDConfig struct {
-	MaxQueueLen         int    `mapstructure:"max_queue_len" json:"max_queue_len"`
-	MaxPriority         int    `mapstructure:"max_priority" json:"max_priority"`
-	PriorityAgingCycle  int    `mapstructure:"priority_aging_cycle" json:"priority_aging_cycle"`
-	MaxWaitTime         int    `mapstructure:"max_wait_time" json:"max_wait_time"`
-	ScheduleInterval    int    `mapstructure:"schedule_interval" json:"schedule_interval"`
-	LockTimeout         int    `mapstructure:"lock_timeout" json:"lock_timeout"`
-	AllocateMaxRetries  int    `mapstructure:"allocate_max_retries" json:"allocate_max_retries"`
-	AgentCenterAddr     string `mapstructure:"agent_center_addr" json:"agent_center_addr"`
-	AgentCenterToken    string `mapstructure:"agent_center_token" json:"agent_center_token"`
-	UseMockAgentClient  bool   `mapstructure:"use_mock_agent_client" json:"use_mock_agent_client"`
+	MaxQueueLen        int    `mapstructure:"max_queue_len" json:"max_queue_len"`
+	MaxPriority        int    `mapstructure:"max_priority" json:"max_priority"`
+	PriorityAgingCycle int    `mapstructure:"priority_aging_cycle" json:"priority_aging_cycle"`
+	MaxWaitTime        int    `mapstructure:"max_wait_time" json:"max_wait_time"`
+	ScheduleInterval   int    `mapstructure:"schedule_interval" json:"schedule_interval"`
+	LockTimeout        int    `mapstructure:"lock_timeout" json:"lock_timeout"`
+	AllocateMaxRetries int    `mapstructure:"allocate_max_retries" json:"allocate_max_retries"`
+	AgentCenterAddr    string `mapstructure:"agent_center_addr" json:"agent_center_addr"`
+	AgentCenterToken   string `mapstructure:"agent_center_token" json:"agent_center_token"`
+	UseMockAgentClient bool   `mapstructure:"use_mock_agent_client" json:"use_mock_agent_client"`
 }
 
 // ESLConfig contains FreeSWITCH ESL configuration.
 type ESLConfig struct {
-	Host          string `mapstructure:"host" json:"host"`                // FreeSWITCH host
-	Port          int    `mapstructure:"port" json:"port"`                // ESL port
-	Password      string `mapstructure:"password" json:"-"`               // ESL password
-	Timeout       int    `mapstructure:"timeout" json:"timeout"`          // Connection timeout in seconds
-	Reconnect     bool   `mapstructure:"reconnect" json:"reconnect"`      // Whether to reconnect automatically
+	Host          string `mapstructure:"host" json:"host"`                     // FreeSWITCH host
+	Port          int    `mapstructure:"port" json:"port"`                     // ESL port
+	Password      string `mapstructure:"password" json:"-"`                    // ESL password
+	Timeout       int    `mapstructure:"timeout" json:"timeout"`               // Connection timeout in seconds
+	Reconnect     bool   `mapstructure:"reconnect" json:"reconnect"`           // Whether to reconnect automatically
 	ReconnectWait int    `mapstructure:"reconnect_wait" json:"reconnect_wait"` // Reconnect wait time in seconds
 	MaxReconnect  int    `mapstructure:"max_reconnect" json:"max_reconnect"`   // Maximum reconnection attempts
 	EventFilter   string `mapstructure:"event_filter" json:"event_filter"`     // Comma-separated event filter
-	BufferSize    int    `mapstructure:"buffer_size" json:"buffer_size"`  // Event buffer size
+	BufferSize    int    `mapstructure:"buffer_size" json:"buffer_size"`       // Event buffer size
 }
 
 // setDefaults sets configuration default values.
@@ -257,7 +270,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("mysql.conn_max_lifetime", 60)  // 60 minutes
 	v.SetDefault("mysql.conn_max_idle_time", 10) // 10 minutes
 	v.SetDefault("mysql.auto_migrate", false)
-	v.SetDefault("mysql.slow_threshold", 1000)   // 1 second
+	v.SetDefault("mysql.slow_threshold", 1000) // 1 second
 	v.SetDefault("mysql.log_level", "warn")
 
 	// Redis default values
@@ -283,7 +296,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("nats.password", "")
 	v.SetDefault("nats.token", "")
 	v.SetDefault("nats.reconnect_wait", 2)
-	v.SetDefault("nats.max_reconnect", -1) // Unlimited reconnections
+	v.SetDefault("nats.max_reconnect", -1)      // Unlimited reconnections
 	v.SetDefault("nats.reconnect_buf", 8388608) // 8MB
 	v.SetDefault("nats.timeout", 5)
 	v.SetDefault("nats.flush_timeout", 5)

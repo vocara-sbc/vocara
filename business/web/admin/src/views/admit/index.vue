@@ -69,24 +69,52 @@
         <n-form-item label="呼入接入号" path="did">
           <n-input v-model:value="form.did" placeholder="客户拨打的号码（4~12 位数字，如 6000 或运营商 DID）" />
         </n-form-item>
-        <n-form-item label="目标队列" path="queue_id">
-          <n-select
-            v-model:value="form.queue_id"
-            :options="queueOptions"
-            placeholder="选择呼入进入的队列"
-            clearable
-            filterable
-          />
+        <n-form-item label="接待目标" path="target_type">
+          <n-radio-group v-model:value="form.target_type" @update:value="handleTargetTypeChange">
+            <n-radio :value="1">人工队列</n-radio>
+            <n-radio :value="2">话术机器人</n-radio>
+          </n-radio-group>
         </n-form-item>
-        <n-form-item label="目标技能组" path="skill_group_id">
-          <n-select
-            v-model:value="form.skill_group_id"
-            :options="skillGroupOptions"
-            placeholder="留空时使用队列唯一技能组；多技能队列必选"
-            clearable
-            filterable
-          />
-        </n-form-item>
+        <template v-if="form.target_type === 2">
+          <n-form-item label="目标机器人" path="robot_id">
+            <n-select
+              v-model:value="form.robot_id"
+              :options="robotOptions"
+              :loading="robotsLoading"
+              placeholder="选择已启用且绑定生效发布版本的机器人"
+              clearable
+              filterable
+            />
+          </n-form-item>
+          <n-form-item label="目标话术">
+            <n-input
+              :value="selectedRobotFlowText"
+              disabled
+              placeholder="该机器人尚未绑定已发布话术"
+            />
+          </n-form-item>
+        </template>
+        <template v-else>
+          <n-form-item label="目标队列" path="queue_id">
+            <n-select
+              v-model:value="form.queue_id"
+              :options="queueOptions"
+              placeholder="选择呼入进入的队列"
+              clearable
+              filterable
+              @update:value="handleQueueChange"
+            />
+          </n-form-item>
+          <n-form-item label="目标技能组" path="skill_group_id">
+            <n-select
+              v-model:value="form.skill_group_id"
+              :options="skillGroupOptions"
+              placeholder="留空时使用队列唯一技能组；多技能队列必选"
+              clearable
+              filterable
+            />
+          </n-form-item>
+        </template>
         <n-form-item label="状态" path="status">
           <n-switch v-model:value="statusSwitch" />
           <span style="margin-left: 8px; color: #6b7280">{{ statusSwitch ? '启用' : '停用' }}</span>
@@ -140,7 +168,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, h } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick, h } from 'vue'
 import { NButton, NTag, NSwitch } from 'naive-ui'
 import { message, dialog } from '@/utils/naive'
 import {
@@ -150,8 +178,11 @@ import {
   deleteInboundRoute,
   type InboundRouteInfo,
 } from '@/api/inboundRoute'
-import { getQueueAll } from '@/api/queue'
+import { getQueueAgents, getQueueAll } from '@/api/queue'
 import { getSkillGroupAll } from '@/api/agent'
+import { getEnabledRobotList, type Robot } from '@/api/robot'
+import { getRobotFlowList, type Flow } from '@/api/robotFlow'
+import type { QueueInfo } from '@/types/queue'
 
 const loading = ref(false)
 const saving = ref(false)
@@ -176,8 +207,18 @@ const pagination = reactive({
 })
 
 // ===== 下拉选项 =====
+const queues = ref<QueueInfo[]>([])
 const queueOptions = ref<Array<{ label: string; value: number }>>([])
 const skillGroupOptions = ref<Array<{ label: string; value: number }>>([])
+const robots = ref<Robot[]>([])
+const flows = ref<Flow[]>([])
+const robotsLoading = ref(false)
+
+const flowNameMap = computed(() => new Map(flows.value.map((item) => [item.flowId, item.flowName])))
+const robotOptions = computed(() => robots.value.map((robot) => ({
+  label: robot.robot_name,
+  value: robot.id,
+})))
 
 // 队列/技能组 id → 名称映射（表格展示用）
 const queueNameMap = computed(() => {
@@ -190,6 +231,31 @@ const skillGroupNameMap = computed(() => {
   skillGroupOptions.value.forEach((o) => m.set(o.value, o.label))
   return m
 })
+const robotNameMap = computed(() => new Map(robots.value.map((item) => [item.id, item.robot_name])))
+
+function findRouteRobot(row: InboundRouteInfo) {
+  return robots.value.find((item) => item.id === row.robot_id)
+}
+
+function routeRobotName(row: InboundRouteInfo) {
+  const selectedRobot = findRouteRobot(row)
+  return row.robot_name
+    || selectedRobot?.robot_name
+    || robotNameMap.value.get(row.robot_id || 0)
+    || (row.robot_id ? `机器人 #${row.robot_id}` : '未选择机器人')
+}
+
+function routeFlowInfo(row: InboundRouteInfo) {
+  const selectedRobot = findRouteRobot(row)
+  const flowId = row.robot_flow_id || selectedRobot?.flow_id || ''
+  const flowName = row.robot_flow_name
+    || flowNameMap.value.get(flowId)
+    || selectedRobot?.flow_name
+    || flowId
+    || '未绑定话术'
+  const flowVersion = row.robot_flow_version || selectedRobot?.flow_version || '未发布'
+  return { flowName, flowVersion }
+}
 
 const offWorkOptions = [
   { label: '挂断', value: 0 },
@@ -210,20 +276,37 @@ const columns = [
       row.did ? h(NTag, { size: 'small', type: 'success' }, () => row.did) : '-',
   },
   {
-    title: '目标队列',
-    key: 'queue_id',
-    width: 130,
-    render: (row: InboundRouteInfo) =>
-      row.queue_name || queueNameMap.value.get(row.queue_id || 0) || (row.queue_id ? `#${row.queue_id}` : '-'),
+    title: '接待目标',
+    key: 'target_type',
+    width: 120,
+    render: (row: InboundRouteInfo) => row.target_type === 2
+      ? h(NTag, { size: 'small', type: 'info' }, () => '话术机器人')
+      : h(NTag, { size: 'small', type: 'success' }, () => '人工队列'),
   },
   {
-    title: '目标技能组',
-    key: 'skill_group_id',
-    width: 130,
-    render: (row: InboundRouteInfo) =>
-      row.skill_group_id
+    title: '目标队列 / 机器人',
+    key: 'reception_target',
+    width: 180,
+    render: (row: InboundRouteInfo) => {
+      if (row.target_type === 2) return routeRobotName(row)
+      return row.queue_name
+        || queueNameMap.value.get(row.queue_id || 0)
+        || (row.queue_id ? `#${row.queue_id}` : '-')
+    },
+  },
+  {
+    title: '目标技能组 / 话术',
+    key: 'reception_detail',
+    width: 220,
+    render: (row: InboundRouteInfo) => {
+      if (row.target_type === 2) {
+        const { flowName, flowVersion } = routeFlowInfo(row)
+        return `${flowName} / ${flowVersion}`
+      }
+      return row.skill_group_id
         ? skillGroupNameMap.value.get(row.skill_group_id) || `#${row.skill_group_id}`
-        : '由队列解析',
+        : '由队列解析'
+    },
   },
   { title: '排序', key: 'sort', width: 70 },
   {
@@ -265,6 +348,8 @@ const emptyForm = () => ({
   route_name: '',
   route_code: '',
   did: '',
+  target_type: 1,
+  robot_id: undefined as number | undefined,
   queue_id: undefined as number | undefined,
   skill_group_id: undefined as number | undefined,
   status: 1,
@@ -280,6 +365,13 @@ const emptyForm = () => ({
   off_work_sound: '',
 })
 const form = reactive(emptyForm())
+const selectedRobot = computed(() => robots.value.find((item) => item.id === form.robot_id))
+const selectedRobotFlowText = computed(() => {
+  const robot = selectedRobot.value
+  if (!robot) return ''
+  const flowName = robot.flow_name || flowNameMap.value.get(robot.flow_id) || robot.flow_id || '未绑定话术'
+  return [flowName, robot.flow_version || '未发布'].join(' / ')
+})
 
 const statusSwitch = computed({
   get: () => form.status === 1,
@@ -288,28 +380,41 @@ const statusSwitch = computed({
   },
 })
 
-const formRules = {
-  route_name: { required: true, message: '请输入配置名称', trigger: 'blur' },
-  route_code: { required: true, message: '请输入配置编码', trigger: 'blur' },
-  did: {
-    required: true,
-    pattern: /^\d{4,12}$/,
-    message: '呼入接入号须为 4~12 位纯数字',
-    trigger: 'blur',
-  },
-  queue_id: {
-    required: true,
-    type: 'number',
-    message: '请选择目标队列',
-    trigger: 'change',
-  },
-}
+const formRules = computed(() => {
+  const rules: Record<string, any> = {
+    route_name: { required: true, message: '请输入配置名称', trigger: 'blur' },
+    route_code: { required: true, message: '请输入配置编码', trigger: 'blur' },
+    did: {
+      required: true,
+      pattern: /^\d{4,12}$/,
+      message: '呼入接入号须为 4~12 位纯数字',
+      trigger: 'blur',
+    },
+  }
+  if (form.target_type === 2) {
+    rules.robot_id = {
+      required: true,
+      type: 'number',
+      message: '请选择话术机器人',
+      trigger: 'change',
+    }
+  } else {
+    rules.queue_id = {
+      required: true,
+      type: 'number',
+      message: '请选择目标队列',
+      trigger: 'change',
+    }
+  }
+  return rules
+})
 
 // ===== 数据加载 =====
 async function loadOptions() {
   try {
-    const [queues, skillGroups]: any[] = await Promise.all([getQueueAll(), getSkillGroupAll()])
-    queueOptions.value = (queues || []).map((q: any) => ({
+    const [queueList, skillGroups]: any[] = await Promise.all([getQueueAll(), getSkillGroupAll()])
+    queues.value = Array.isArray(queueList) ? queueList : (queueList?.list || [])
+    queueOptions.value = queues.value.map((q: any) => ({
       label: q.queue_name || q.name || `#${q.id}`,
       value: q.id,
     }))
@@ -320,6 +425,67 @@ async function loadOptions() {
   } catch (e) {
     // 选项加载失败不阻塞表格
   }
+  await loadRobots()
+}
+
+async function loadRobots() {
+  robotsLoading.value = true
+  try {
+    const res: any = await getEnabledRobotList()
+    robots.value = Array.isArray(res) ? res : (res?.list || [])
+  } catch {
+    robots.value = []
+  } finally {
+    robotsLoading.value = false
+  }
+  // 流程名称仅用于下拉和列表展示；失败时回退显示 flow_id。
+  try {
+    const res: any = await getRobotFlowList()
+    flows.value = Array.isArray(res) ? res : (res?.list || [])
+  } catch {
+    flows.value = []
+  }
+}
+
+function parseSkillIds(raw?: string): number[] {
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return parsed
+        .map((item) => typeof item === 'object' && item !== null ? Number(item.skill_id ?? item.id) : Number(item))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    }
+  } catch {
+    // 兼容逗号分隔的历史配置
+  }
+  return raw.split(/[^0-9]+/).map(Number).filter((id) => Number.isFinite(id) && id > 0)
+}
+
+async function handleQueueChange(queueId?: number) {
+  form.skill_group_id = undefined
+  if (!queueId || form.target_type !== 1) return
+  const queue = queues.value.find((item) => item.id === queueId)
+  let skillIds = parseSkillIds(queue?.skill_ids)
+  if (!skillIds.length) {
+    try {
+      const res = await getQueueAgents(queueId)
+      skillIds = parseSkillIds(res?.skill_ids)
+    } catch {
+      return
+    }
+  }
+  if (skillIds.length === 1) form.skill_group_id = skillIds[0]
+}
+
+function handleTargetTypeChange(targetType: number) {
+  if (targetType === 2) {
+    form.queue_id = undefined
+    form.skill_group_id = undefined
+  } else {
+    form.robot_id = undefined
+  }
+  void nextTick(() => formRef.value?.restoreValidation?.())
 }
 
 async function loadData() {
@@ -368,16 +534,21 @@ function handleAdd() {
   Object.assign(form, emptyForm())
   isEdit.value = false
   showModal.value = true
+  void nextTick(() => formRef.value?.restoreValidation?.())
 }
 
 function handleEdit(row: InboundRouteInfo) {
+  const targetType = row.target_type === 2 ? 2 : 1
   Object.assign(form, emptyForm(), {
     ...row,
-    queue_id: row.queue_id || undefined,
-    skill_group_id: row.skill_group_id || undefined,
+    target_type: targetType,
+    robot_id: targetType === 2 ? row.robot_id || undefined : undefined,
+    queue_id: targetType === 1 ? row.queue_id || undefined : undefined,
+    skill_group_id: targetType === 1 ? row.skill_group_id || undefined : undefined,
   })
   isEdit.value = true
   showModal.value = true
+  void nextTick(() => formRef.value?.restoreValidation?.())
 }
 
 async function handleSave() {
@@ -388,11 +559,20 @@ async function handleSave() {
   }
   saving.value = true
   try {
+    const payload: Record<string, any> = { ...form }
+    if (form.target_type === 2) {
+      // 显式传 0，确保从人工队列切换到机器人时清空旧关联。
+      payload.queue_id = 0
+      payload.skill_group_id = 0
+    } else {
+      // 显式传 0，确保从机器人切回人工队列时清空旧机器人关联。
+      payload.robot_id = 0
+    }
     if (isEdit.value) {
-      await updateInboundRoute({ ...form })
+      await updateInboundRoute(payload)
       message.success('更新成功')
     } else {
-      await createInboundRoute({ ...form })
+      await createInboundRoute(payload)
       message.success('创建成功')
     }
     showModal.value = false

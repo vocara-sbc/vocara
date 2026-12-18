@@ -177,6 +177,65 @@ const routes: RouteRecordRaw[] = [
           searchJoined: true,
         },
       },
+      // ===== 智能机器人（呼入与外呼共用话术机器人） =====
+      {
+        path: 'robot',
+        name: 'Robot',
+        redirect: '/robot/outbound-tasks',
+        meta: {
+          title: '智能机器人',
+          icon: 'robot',
+        },
+        children: [
+          {
+            path: 'outbound-tasks',
+            name: 'RobotOutboundTasks',
+            component: () => import('@/views/robot/OutboundTasks.vue'),
+            meta: {
+              title: '外呼任务',
+              icon: 'call-out',
+              permission: 'menu:outbound_task:view',
+              keepAlive: true,
+              searchJoined: true,
+            },
+          },
+          {
+            path: 'robots',
+            name: 'RobotList',
+            component: () => import('@/views/robot/Robots.vue'),
+            meta: {
+              title: '话术机器人',
+              icon: 'robot',
+              permission: 'menu:robot:view',
+              keepAlive: true,
+              searchJoined: true,
+            },
+          },
+          {
+            path: 'flows',
+            name: 'RobotFlows',
+            component: () => import('@/views/robot/FlowList.vue'),
+            meta: {
+              title: '话术流程',
+              icon: 'flow',
+              permission: 'menu:robot_flow:view',
+              keepAlive: true,
+              searchJoined: true,
+            },
+          },
+          {
+            path: 'flows/:flowId',
+            name: 'RobotFlowEditor',
+            component: () => import('@/views/robot/FlowEditor.vue'),
+            meta: {
+              title: '编辑话术流程',
+              permission: 'menu:robot_flow:view',
+              hidden: true,
+              searchJoined: true,
+            },
+          },
+        ],
+      },
       // ===== 通话记录 =====
       {
         path: 'records',

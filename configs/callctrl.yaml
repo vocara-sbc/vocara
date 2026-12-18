@@ -18,7 +18,7 @@ server:
   shutdown_timeout: 30
 
 mysql:
-  host: 127.0.0.1
+  host: 192.168.100.10
   port: 3306
   user: root
   password: "vocara123"
@@ -37,7 +37,7 @@ mysql:
 
 redis:
   mode: single # single | cluster | sentinel
-  addrs: 127.0.0.1:6379
+  addrs: 192.168.100.10:6379
   username: ""
   password: ""
   db: 0
@@ -53,7 +53,7 @@ redis:
   idle_check_freq: 60
 
 nats:
-  urls: nats://127.0.0.1:4222
+  urls: nats://192.168.100.10:4222
   user: ""
   password: ""
   token: ""
@@ -67,7 +67,8 @@ nats:
 
 # ESL configuration
 esl:
-  host: 127.0.0.1
+  # callctrl handles the FS-Agent leg created by the SBC-to-Agent handoff.
+  host: 192.168.100.11
   port: 8021
   password: ClueCon
   timeout: 10

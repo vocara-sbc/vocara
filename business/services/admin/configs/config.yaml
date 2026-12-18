@@ -89,3 +89,12 @@ fs_dialplan:
   sbc_peer: 127.0.0.1:5061   # fs-agent 转发出局号码/未注册分机到 fs-sbc 的 to-sbc 入口
   agent_external: 127.0.0.1:5080  # fs-sbc 转发来话到 fs-agent 的 external 入口
   gateway: carrier             # fs-sbc 外呼出局的运营商网关名
+
+# 话术编辑器真实电话预览（robot dialog-engine / robotctl）
+preview:
+  dialog_engine_url: http://127.0.0.1:8097
+  robotctl_url: http://127.0.0.1:8093
+  internal_token: ""
+  timeout: 10s
+  call_graph_ttl: 2h
+  context: robot

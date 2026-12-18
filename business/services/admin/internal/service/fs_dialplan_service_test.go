@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"io"
 	"reflect"
@@ -25,7 +26,7 @@ func newDialplanSvc(allowed bool) *FSDialplanService {
 		SBCPeer:       "172.16.1.13:5061",
 		AgentExternal: "172.16.1.20:5080",
 		Gateway:       "carrier",
-	})
+	}, nil)
 }
 
 var extNameRe = regexp.MustCompile(`<extension name="([^"]+)"`)
@@ -113,13 +114,14 @@ func TestAgentPublic_UnaffectedByLicense(t *testing.T) {
 	}
 	assertContains(t, doc, `<action application="answer" data=""/>`)
 	assertContains(t, doc, `data="vocara_did=$1"`)
+	assertContains(t, doc, `vocara_robot_handoff_t\d+_q\d+_s\d+|vocara_robot_handoff_t\d+_r\d+`)
 	assertContains(t, doc, `<action application="park" data=""/>`)
 }
 
 func TestSBCDefault_OrderAndBlock(t *testing.T) {
 	allowed := newDialplanSvc(true).Render(NodeSBC, "default")
 	if got := extNames(allowed); !reflect.DeepEqual(got,
-		[]string{"vocara_local_ext", "vocara_outbound_carrier"}) {
+		[]string{"vocara_robot_handoff", "vocara_local_ext", "vocara_outbound_carrier"}) {
 		t.Fatalf("允许态 extension 不符, got %v", got)
 	}
 	// The four-digit extension rule precedes the carrier outbound rule.
@@ -128,11 +130,12 @@ func TestSBCDefault_OrderAndBlock(t *testing.T) {
 		t.Fatal("分机规则必须在出局规则之前")
 	}
 	assertContains(t, allowed, `data="{absolute_codec_string=^^:PCMA:PCMU}user/$1"`)
+	assertContains(t, allowed, `data="sofia/internal-to-agent/$1@172.16.1.20:5080"`)
 	assertContains(t, allowed, `data="sofia/gateway/carrier/$1"`)
 
 	blocked := newDialplanSvc(false).Render(NodeSBC, "default")
 	if got := extNames(blocked); !reflect.DeepEqual(got,
-		[]string{"vocara_local_ext", "vocara_outbound_carrier_blocked"}) {
+		[]string{"vocara_robot_handoff", "vocara_local_ext", "vocara_outbound_carrier_blocked"}) {
 		t.Fatalf("阻断态 extension 不符, got %v", got)
 	}
 	// Internal extensions remain available while the carrier gateway rule is blocked.
@@ -150,6 +153,50 @@ func TestSBCPublic_UnaffectedByLicense(t *testing.T) {
 	assertContains(t, doc, `data="vocara_role=sbc"`)
 	assertContains(t, doc, `data="vocara_fs_type=inbound"`)
 	assertContains(t, doc, `data="sofia/internal-to-agent/$1@172.16.1.20:5080"`)
+}
+
+func TestSBCPublicRobotDIDPrecedesGenericBridge(t *testing.T) {
+	routes := &mockRobotRouteDirectory{items: []*InboundRouteItem{
+		{
+			DID: "6000", TargetType: 2, RouteID: 4, RobotID: 7, TenantID: 1,
+			RobotFlowID: "flow-uuid", RobotFlowVersion: "v2",
+		},
+		{
+			DID: "6001", TargetType: 2, RouteID: 5,
+		},
+	}}
+	svc := NewFSDialplanService(mockLicense{allowed: false}, config.FSDialplanConfig{
+		AgentExternal: "172.16.1.20:5080",
+	}, routes)
+	doc := svc.Render(NodeSBC, "public")
+
+	if got, want := extNames(doc), []string{"vocara_robot_inbound_4", "vocara_inbound_carrier"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("extension 顺序不符, got %v want %v", got, want)
+	}
+	assertContains(t, doc, `data="vocara_flow_id=flow-uuid"`)
+	assertContains(t, doc, `data="vocara_flow_version=v2"`)
+	assertContains(t, doc, `data="vocara_robot_reception=1"`)
+	assertContains(t, doc, `data="send_silence_when_idle=-1"`)
+	assertContains(t, doc, `<action application="answer" data=""/>`)
+	assertContains(t, doc, `<action application="park" data=""/>`)
+
+	robotStart := bytes.Index(doc, []byte(`<extension name="vocara_robot_inbound_4"`))
+	robotEnd := bytes.Index(doc[robotStart:], []byte(`</extension>`))
+	robotBlock := doc[robotStart : robotStart+robotEnd]
+	if bytes.Contains(robotBlock, []byte("bridge")) {
+		t.Fatal("robot DID must be answered and parked on SBC, not bridged to Agent")
+	}
+	if bytes.Index(robotBlock, []byte(`vocara_flow_id=flow-uuid`)) > bytes.Index(robotBlock, []byte(`application="answer"`)) {
+		t.Fatal("robot flow variables must be set before CHANNEL_ANSWER")
+	}
+}
+
+type mockRobotRouteDirectory struct {
+	items []*InboundRouteItem
+}
+
+func (m *mockRobotRouteDirectory) ListInboundRoutes(_ context.Context) ([]*InboundRouteItem, error) {
+	return m.items, nil
 }
 
 func TestSBCCarrierTest_UnaffectedByLicense(t *testing.T) {

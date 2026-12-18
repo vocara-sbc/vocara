@@ -4,10 +4,18 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
+	"regexp"
+	"strings"
+	"time"
 
 	"vocara/pkg/config"
+	"vocara/pkg/logger"
+	"vocara/pkg/robot"
+
+	"go.uber.org/zap"
 )
 
 // Media node identifiers: fs-agent for the agent side and fs-sbc for carrier access.
@@ -47,16 +55,23 @@ type extSpec struct {
 	Outbound bool
 }
 
+// robotRouteDirectory loads enabled reception routes with their bound flow.
+// *InboundRouteService satisfies this interface.
+type robotRouteDirectory interface {
+	ListInboundRoutes(ctx context.Context) ([]*InboundRouteItem, error)
+}
+
 // FSDialplanService dynamically serves dialplans.
 type FSDialplanService struct {
 	license licenseStatus
 	cfg     config.FSDialplanConfig
+	routes  robotRouteDirectory
 }
 
 // NewFSDialplanService creates a dialplan service.
 // The license manager controls operations, and cfg supplies environment-specific node addresses and the carrier gateway name.
-func NewFSDialplanService(license licenseStatus, cfg config.FSDialplanConfig) *FSDialplanService {
-	return &FSDialplanService{license: license, cfg: cfg}
+func NewFSDialplanService(license licenseStatus, cfg config.FSDialplanConfig, routes robotRouteDirectory) *FSDialplanService {
+	return &FSDialplanService{license: license, cfg: cfg, routes: routes}
 }
 
 // Render generates dialplan XML for a media node and context.
@@ -173,7 +188,7 @@ func (s *FSDialplanService) agentPublic() []extSpec {
 	return []extSpec{
 		{
 			Name:  "vocara_inbound_did",
-			Regex: `^(\d{4,12})$`,
+			Regex: `^(\d{4,12}|` + robot.HandoffDigitsPattern + `)$`,
 			Actions: []actionSpec{
 				{App: "answer"},
 				{App: "set", Data: `vocara_did=$1`},
@@ -187,6 +202,18 @@ func (s *FSDialplanService) agentPublic() []extSpec {
 // The four-digit extension rule precedes the \d+ carrier outbound rule.
 func (s *FSDialplanService) sbcDefault() []extSpec {
 	return []extSpec{
+		// Robot-to-ACD handoffs live on FS-SBC, while callctrl and the agent
+		// extensions are handled by FS-Agent. Forward the encoded internal
+		// destination without trying to control the original SBC channel from
+		// the Agent-side callctrl ESL connection.
+		{
+			Name:  "vocara_robot_handoff",
+			Regex: `^(` + robot.HandoffDigitsPattern + `)$`,
+			Actions: []actionSpec{
+				{App: "bridge", Data: fmt.Sprintf(
+					`sofia/internal-to-agent/$1@%s`, s.cfg.AgentExternal)},
+			},
+		},
 		{
 			Name:  "vocara_local_ext",
 			Regex: `^(\d{4})$`,
@@ -205,20 +232,84 @@ func (s *FSDialplanService) sbcDefault() []extSpec {
 	}
 }
 
-// sbcPublic builds the fs-sbc public context and forwards DID incoming calls to fs-agent without business waiting.
+// sbcPublic answers robot reception DIDs on FS-SBC itself. Keeping the caller
+// leg on the same FreeSWITCH as robotctl and mod_robot_media avoids controlling
+// an Agent-side channel through the wrong ESL connection. Other DIDs continue
+// to the existing Agent inbound queue path.
 func (s *FSDialplanService) sbcPublic() []extSpec {
-	return []extSpec{
-		{
-			Name:  "vocara_inbound_carrier",
-			Regex: `^(\d+)$`,
+	specs := s.sbcRobotPublic()
+	specs = append(specs, extSpec{
+		Name:  "vocara_inbound_carrier",
+		Regex: `^(\d+)$`,
+		Actions: []actionSpec{
+			{App: "set", Data: `vocara_role=sbc`},
+			{App: "set", Data: `vocara_fs_type=inbound`},
+			{App: "bridge", Data: fmt.Sprintf(
+				`sofia/internal-to-agent/$1@%s`, s.cfg.AgentExternal)},
+		},
+	})
+	return specs
+}
+
+var (
+	dialplanDIDPattern  = regexp.MustCompile(`^\d{1,32}$`)
+	dialplanFlowPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+)
+
+func (s *FSDialplanService) sbcRobotPublic() []extSpec {
+	if s.routes == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	routes, err := s.routes.ListInboundRoutes(ctx)
+	if err != nil {
+		logger.WarnCtx(ctx, "load robot inbound routes for dialplan failed; using generic DID routing", zap.Error(err))
+		return nil
+	}
+
+	specs := make([]extSpec, 0)
+	seenDID := make(map[string]struct{})
+	for _, route := range routes {
+		if route == nil || route.TargetType != 2 || strings.TrimSpace(route.RobotFlowID) == "" {
+			continue
+		}
+		did := strings.TrimSpace(route.DID)
+		flowID := strings.TrimSpace(route.RobotFlowID)
+		version := strings.TrimSpace(route.RobotFlowVersion)
+		if !dialplanDIDPattern.MatchString(did) || !dialplanFlowPattern.MatchString(flowID) ||
+			(version != "" && !dialplanFlowPattern.MatchString(version)) {
+			logger.WarnCtx(ctx, "skip invalid robot DID dialplan target",
+				zap.Uint64("routeId", route.RouteID), zap.String("did", did))
+			continue
+		}
+		if _, exists := seenDID[did]; exists {
+			logger.WarnCtx(ctx, "duplicate robot DID dialplan rule skipped",
+				zap.Uint64("routeId", route.RouteID), zap.String("did", did))
+			continue
+		}
+		seenDID[did] = struct{}{}
+
+		specs = append(specs, extSpec{
+			Name:  fmt.Sprintf("vocara_robot_inbound_%d", route.RouteID),
+			Regex: `^(` + regexp.QuoteMeta(did) + `)$`,
 			Actions: []actionSpec{
 				{App: "set", Data: `vocara_role=sbc`},
 				{App: "set", Data: `vocara_fs_type=inbound`},
-				{App: "bridge", Data: fmt.Sprintf(
-					`sofia/internal-to-agent/$1@%s`, s.cfg.AgentExternal)},
+				{App: "set", Data: `vocara_did=$1`},
+				{App: "set", Data: `vocara_robot_reception=1`},
+				{App: "set", Data: `vocara_flow_id=` + flowID},
+				{App: "set", Data: `vocara_flow_version=` + version},
+				{App: "set", Data: fmt.Sprintf(`vocara_robot_route_id=%d`, route.RouteID)},
+				{App: "set", Data: fmt.Sprintf(`vocara_robot_id=%d`, route.RobotID)},
+				{App: "set", Data: fmt.Sprintf(`vocara_tenant_id=%d`, route.TenantID)},
+				{App: "set", Data: `send_silence_when_idle=-1`},
+				{App: "answer"},
+				{App: "park"},
 			},
-		},
+		})
 	}
+	return specs
 }
 
 // sbcCarrierTest builds the isolated fs-sbc carrier-test context and loops delivery back to 1003 to simulate carrier delivery.

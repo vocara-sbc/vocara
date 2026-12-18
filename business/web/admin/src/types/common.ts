@@ -10,8 +10,10 @@ export interface PageData<T> {
   list: T[]
   total: number
   page: number
-  pageSize: number
-  pages: number
+  // 新接口统一返回 page_size；历史接口可能返回 pageSize/pages，均保留兼容
+  page_size?: number
+  pageSize?: number
+  pages?: number
 }
 
 // 分页查询参数

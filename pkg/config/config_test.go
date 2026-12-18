@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoad(t *testing.T) {
@@ -30,6 +31,12 @@ redis:
 log:
   level: debug
   format: console
+preview:
+  dialog_engine_url: http://127.0.0.1:8097
+  robotctl_url: http://127.0.0.1:8093
+  timeout: 10s
+  call_graph_ttl: 2h
+  context: robot
 `
 	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
 		t.Fatalf("write config file failed: %v", err)
@@ -85,6 +92,13 @@ log:
 	}
 	if cfg.Log.Format != "console" {
 		t.Errorf("expected log.format = console, got %s", cfg.Log.Format)
+	}
+
+	if cfg.Preview.DialogEngineURL != "http://127.0.0.1:8097" || cfg.Preview.RobotCtlURL != "http://127.0.0.1:8093" {
+		t.Errorf("unexpected preview URLs: %+v", cfg.Preview)
+	}
+	if cfg.Preview.Timeout != 10*time.Second || cfg.Preview.CallGraphTTL != 2*time.Hour {
+		t.Errorf("expected preview durations 10s/2h, got %s/%s", cfg.Preview.Timeout, cfg.Preview.CallGraphTTL)
 	}
 }
 
@@ -144,14 +158,14 @@ func TestLoadFromEnv(t *testing.T) {
 
 func TestMySQLConfig_DSN(t *testing.T) {
 	cfg := &MySQLConfig{
-		Host:     "localhost",
-		Port:     3306,
-		User:     "root",
-		Password: "pass",
-		Database: "test",
-		Charset:  "utf8mb4",
+		Host:      "localhost",
+		Port:      3306,
+		User:      "root",
+		Password:  "pass",
+		Database:  "test",
+		Charset:   "utf8mb4",
 		ParseTime: true,
-		Loc:      "Local",
+		Loc:       "Local",
 	}
 
 	dsn := cfg.DSN()

@@ -1,0 +1,111 @@
+# media-gateway exposes TCP 8099 to the SBC media module. The SBC must be able
+# to reach the node address configured in robotctl answer_media.advertise_host.
+# This manifest pins the Pod to master1 and uses the node network; adjust the
+# node selector and robotctl advertise address for the target cluster.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vocara-media-gateway
+  namespace: vocara
+  labels:
+    app: vocara-media-gateway
+    app.kubernetes.io/name: vocara-media-gateway
+    app.kubernetes.io/part-of: vocara
+spec:
+  type: ClusterIP
+  selector:
+    app: vocara-media-gateway
+  ports:
+    - name: http
+      port: 8095
+      targetPort: 8095
+      protocol: TCP
+    - name: media-ws
+      port: 8094
+      targetPort: 8094
+      protocol: TCP
+    - name: media-tcp
+      port: 8099
+      targetPort: 8099
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vocara-media-gateway
+  namespace: vocara
+  labels:
+    app: vocara-media-gateway
+    app.kubernetes.io/name: vocara-media-gateway
+    app.kubernetes.io/part-of: vocara
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vocara-media-gateway
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: vocara-media-gateway
+    spec:
+      enableServiceLinks: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      nodeSelector:
+        kubernetes.io/hostname: master1
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: media-gateway
+          image: registry.example.com/vocara/media-gateway:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8095
+              protocol: TCP
+            - name: media-ws
+              containerPort: 8094
+              protocol: TCP
+            - name: media-tcp
+              containerPort: 8099
+              protocol: TCP
+          env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: CONFIG_PATH
+              value: /app/config.yaml
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8095
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8095
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: vocara-media-gateway-config

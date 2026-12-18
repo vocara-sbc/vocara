@@ -1,0 +1,193 @@
+# Runtime configuration for the robot voice core.
+# Secret values are injected by Deployments through VOCARA_* environment variables.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vocara-dialog-engine-config
+  namespace: vocara
+  labels:
+    app: vocara-dialog-engine
+    app.kubernetes.io/name: vocara-dialog-engine
+    app.kubernetes.io/part-of: vocara
+data:
+  config.yaml: |
+    app:
+      name: dialog-engine
+      env: prod
+      timezone: Asia/Shanghai
+    server:
+      host: 0.0.0.0
+      port: 8097
+      shutdown_timeout: 15
+    runtime:
+      max_drive_depth: 32
+      session_ttl: 6h
+      session_store: memory
+    redis:
+      mode: single
+      addrs: []
+      username: ""
+      password: ""
+      db: 0
+      master_name: ""
+      pool_size: 10
+      min_idle_conns: 2
+      dial_timeout: 5s
+      read_timeout: 3s
+      write_timeout: 3s
+    flow:
+      provider: http
+      dir: ./configs/flows
+      service_url: http://vocara-admin:8080/api/v1
+      internal_token: ""
+      timeout: 5s
+    preview:
+      speech_skill_url: ""
+      timeout: 8s
+      session_ttl: 2h
+      direct_graph_enabled: true
+      internal_token: ""
+      call_graph_ttl: 2h
+    llm:
+      base_url: ""
+      api_key: ""
+      model: ""
+      timeout: 10s
+    log:
+      level: info
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vocara-voice-runtime-config
+  namespace: vocara
+  labels:
+    app: vocara-voice-runtime
+    app.kubernetes.io/name: vocara-voice-runtime
+    app.kubernetes.io/part-of: vocara
+data:
+  config.yaml: |
+    app:
+      name: voice-runtime
+      env: prod
+      timezone: Asia/Shanghai
+    server:
+      host: 0.0.0.0
+      port: 8096
+      shutdown_timeout: 15
+    ws:
+      path: /ws/voice
+    dialog:
+      engine_url: http://vocara-dialog-engine:8097
+      request_timeout: 15s
+    control:
+      robotctl_url: http://vocara-robotctl:8093
+      request_timeout: 10s
+    provider:
+      asr: funasr
+      tts: piper
+      llm: ""
+      funasr:
+        url: ws://192.168.100.10:10095
+        connect_timeout: 5s
+        recognize_timeout: 45s
+        energy_threshold: 500
+        silence_duration: 600ms
+        speech_start_duration: 60ms
+        min_speech_duration: 200ms
+        pre_roll_duration: 240ms
+        max_utterance_duration: 30s
+      piper:
+        base_url: http://192.168.100.10:8000
+        voice: ""
+        timeout: 60s
+    log:
+      level: info
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vocara-media-gateway-config
+  namespace: vocara
+  labels:
+    app: vocara-media-gateway
+    app.kubernetes.io/name: vocara-media-gateway
+    app.kubernetes.io/part-of: vocara
+data:
+  config.yaml: |
+    app:
+      name: media-gateway
+      env: prod
+      timezone: Asia/Shanghai
+    server:
+      host: 0.0.0.0
+      port: 8095
+      shutdown_timeout: 15
+    ws:
+      listen: 0.0.0.0:8094
+      path: /ws
+      protocol: robot
+    tcp:
+      listen: 0.0.0.0:8099
+    hub:
+      url: ws://vocara-voice-runtime:8096/ws/voice
+      ready_timeout: 5s
+    call_control:
+      robotctl_url: http://vocara-robotctl:8093
+    session:
+      default_flow_id: ""
+    audio:
+      phone_sample_rate: 8000
+      internal_sample_rate: 16000
+      frame_ms: 20
+    log:
+      level: info
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vocara-robotctl-config
+  namespace: vocara
+  labels:
+    app: vocara-robotctl
+    app.kubernetes.io/name: vocara-robotctl
+    app.kubernetes.io/part-of: vocara
+data:
+  config.yaml: |
+    app:
+      name: robotctl
+      env: prod
+      timezone: Asia/Shanghai
+    server:
+      host: 0.0.0.0
+      port: 8093
+      shutdown_timeout: 15
+    esl:
+      host: 192.168.100.10
+      port: 8021
+      password: ""
+    originate:
+      mode: application
+      application: park
+      extension: ""
+      dialplan: XML
+      context: robot
+    answer_media:
+      enabled: true
+      advertise_host: ""
+      ws_base_url: ""
+      port: 8094
+      path: /ws
+      tcp_port: 8099
+      sample_rate: 8000
+      protocol: robot
+      start_command: "uuid_robot_media {call_id} start {media_host} {tcp_port} {flow_ref} {sample_rate}"
+      stop_command: "uuid_robot_media {call_id} stop"
+      timeout_sec: 5
+    transfer:
+      robot_context: robot
+      agent_context: default
+      fallback_extension: ""
+    log:
+      level: info

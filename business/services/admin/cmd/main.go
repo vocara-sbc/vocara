@@ -20,6 +20,7 @@ import (
 
 	"vocara/admin/internal/handler"
 	"vocara/admin/internal/model"
+	"vocara/admin/internal/previewclient"
 	"vocara/admin/internal/repository"
 	"vocara/admin/internal/service"
 	"vocara/pkg/config"
@@ -28,6 +29,7 @@ import (
 	"vocara/pkg/license"
 	"vocara/pkg/logger"
 	"vocara/pkg/middleware"
+	"vocara/pkg/middleware/rbac"
 	rdb "vocara/pkg/redis"
 	"vocara/pkg/response"
 	"vocara/pkg/version"
@@ -117,6 +119,22 @@ func main() {
 		} else {
 			logger.Info("form auto migrate completed")
 		}
+
+		// Robot integration tables migrate independently so an unrelated legacy
+		// table error cannot prevent the new management tables from being created.
+		if err := db.AutoMigrate(
+			&model.Robot{},
+			&model.RobotFlow{},
+			&model.RobotFlowDraft{},
+			&model.RobotFlowVersion{},
+			&model.OutboundTask{},
+			&model.OutboundContact{},
+			&model.OutboundAttempt{},
+		); err != nil {
+			logger.Error("robot integration auto migrate failed", zap.Error(err))
+		} else {
+			logger.Info("robot integration auto migrate completed")
+		}
 	}
 
 	// 4. Initialize Redis.
@@ -148,6 +166,9 @@ func main() {
 	systemSvc := service.NewSystemService()
 	tenantSvc := service.NewTenantService(licenseManager)
 	licenseSvc := service.NewLicenseService(licenseManager, repository.NewSystemRepository())
+	robotFlowSvc := service.NewRobotFlowService()
+	robotSvc := service.NewRobotService()
+	outboundTaskSvc := service.NewOutboundTaskService()
 
 	// The database is authoritative for imported licenses. Inject the source
 	// before the first periodic load so a stale local file cannot overwrite it.
@@ -216,10 +237,24 @@ func main() {
 	formHandler := handler.NewFormHandler(formSvc, categorySvc, licenseManager)
 	customerHandler := handler.NewCustomerHandler(formSvc)
 	ticketHandler := handler.NewTicketHandler(formSvc)
+	robotFlowHandler := handler.NewRobotFlowHandler(robotFlowSvc)
+	flowPreviewClient := previewclient.New(previewclient.Config{
+		DialogEngineURL: cfg.Preview.DialogEngineURL,
+		RobotCtlURL:     cfg.Preview.RobotCtlURL,
+		InternalToken:   cfg.Preview.InternalToken,
+		Timeout:         cfg.Preview.Timeout,
+		CallGraphTTL:    cfg.Preview.CallGraphTTL,
+		Context:         cfg.Preview.Context,
+	})
+	flowPreviewHandler := handler.NewFlowPreviewHandler(
+		robotFlowSvc, flowPreviewClient, cfg.Preview.CallGraphTTL, cfg.Preview.Context,
+	)
+	robotHandler := handler.NewRobotHandler(robotSvc)
+	outboundTaskHandler := handler.NewOutboundTaskHandler(outboundTaskSvc)
 	// Serve the FS xml_curl directory and the agent's own extension SIP credentials.
 	fsDirHandler := handler.NewFSDirectoryHandler(cfg.App.SecretKey, 1)
 	// Serve FS xml_curl dialplan rules in real time and control outbound calling by license status.
-	fsDialplanSvc := service.NewFSDialplanService(licenseManager, cfg.FSDialplan)
+	fsDialplanSvc := service.NewFSDialplanService(licenseManager, cfg.FSDialplan, inboundRouteSvc)
 	fsDialplanHandler := handler.NewFSDialplanHandler(fsDialplanSvc, cfg.App.SecretKey)
 
 	// 7. Initialize the HTTP server.
@@ -340,6 +375,48 @@ func main() {
 			queue.GET("/:id/agents", queueHandler.Agents)
 		}
 
+		// Intelligent robot flows, robot bindings and outbound task preparation.
+		flow := api.Group("/robot-flows")
+		{
+			flow.GET("/page", rbac.RequirePermission(rbac.PermMenuRobotFlow), robotFlowHandler.Page)
+			flow.GET("/list", rbac.RequirePermission(rbac.PermMenuRobotFlow), robotFlowHandler.List)
+			flow.POST("/save", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), robotFlowHandler.Save)
+			flow.GET("/:flowId/versions", rbac.RequirePermission(rbac.PermMenuRobotFlow), robotFlowHandler.Versions)
+			flow.POST("/:flowId/draft", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), robotFlowHandler.SaveDraft)
+			flow.POST("/:flowId/publish", rbac.RequirePermission(rbac.PermActionRobotFlowPublish), robotFlowHandler.Publish)
+			flow.POST("/:flowId/duplicate", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), robotFlowHandler.Duplicate)
+			flow.POST("/:flowId/preview", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), flowPreviewHandler.Start)
+			flow.GET("/:flowId/preview/:callId", rbac.RequirePermission(rbac.PermMenuRobotFlow), flowPreviewHandler.GetStatus)
+			flow.POST("/:flowId/preview/:callId/hangup", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), flowPreviewHandler.Hangup)
+			flow.DELETE("/:flowId", rbac.RequirePermission(rbac.PermActionRobotFlowEdit), robotFlowHandler.Delete)
+			flow.GET("/:flowId", rbac.RequirePermission(rbac.PermMenuRobotFlow), robotFlowHandler.Get)
+		}
+		flowVersion := api.Group("/robot-flow-versions")
+		{
+			flowVersion.GET("/:id", rbac.RequirePermission(rbac.PermMenuRobotFlow), robotFlowHandler.VersionDetail)
+		}
+
+		robot := api.Group("/robots")
+		{
+			robot.GET("/page", rbac.RequirePermission(rbac.PermMenuRobot), robotHandler.Page)
+			robot.GET("/list", rbac.RequirePermission(rbac.PermMenuRobot), robotHandler.List)
+			robot.GET("/:id", rbac.RequirePermission(rbac.PermMenuRobot), robotHandler.Get)
+			robot.POST("/save", rbac.RequirePermission(rbac.PermActionRobotEdit), robotHandler.Save)
+			robot.POST("/update", rbac.RequirePermission(rbac.PermActionRobotEdit), robotHandler.Update)
+			robot.DELETE("/:id", rbac.RequirePermission(rbac.PermActionRobotEdit), robotHandler.Delete)
+		}
+
+		outboundTask := api.Group("/outbound-tasks")
+		{
+			outboundTask.GET("/page", rbac.RequirePermission(rbac.PermMenuOutboundTask), outboundTaskHandler.Page)
+			outboundTask.GET("/:id", rbac.RequirePermission(rbac.PermMenuOutboundTask), outboundTaskHandler.Get)
+			outboundTask.GET("/:id/contacts/page", rbac.RequirePermission(rbac.PermMenuOutboundTask), outboundTaskHandler.ContactPage)
+			outboundTask.POST("/save", rbac.RequirePermission(rbac.PermActionOutboundTaskEdit), outboundTaskHandler.Save)
+			outboundTask.POST("/update", rbac.RequirePermission(rbac.PermActionOutboundTaskEdit), outboundTaskHandler.Update)
+			outboundTask.POST("/:id/contacts/import", rbac.RequirePermission(rbac.PermActionOutboundTaskEdit), outboundTaskHandler.ImportContacts)
+			outboundTask.DELETE("/:id", rbac.RequirePermission(rbac.PermActionOutboundTaskEdit), outboundTaskHandler.Delete)
+		}
+
 		// Dynamic forms.
 		form := api.Group("/forms")
 		{
@@ -380,6 +457,7 @@ func main() {
 
 		// Inbound reception management.
 		route := api.Group("/inbound-routes")
+		route.Use(rbac.RequirePermission(rbac.PermMenuAdmit))
 		{
 			route.GET("/page", inboundRouteHandler.Page)
 			route.GET("/list", inboundRouteHandler.List)
@@ -472,6 +550,8 @@ func main() {
 	{
 		// Inbound routes for callctrl to retrieve DID-to-queue and skill group mappings periodically.
 		internalGroup.GET("/inbound-routes", inboundRouteHandler.InboundRoutes)
+		// Immutable published flow snapshots for dialog-engine's formal flow provider.
+		internalGroup.GET("/v1/flow/published", robotFlowHandler.Published)
 	}
 
 	// The FS xml_curl directory callback uses a query token instead of JWT.

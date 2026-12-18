@@ -129,6 +129,10 @@ spec:
             - name: VOCARA_FS_DIALPLAN_GATEWAY
               value: "carrier"
 
+            # Shared token for temporary phone-preview graphs in dialog-engine.
+            - name: VOCARA_PREVIEW_INTERNAL_TOKEN
+              value: "change-me-to-a-strong-secret-key"
+
           # Resource requests and limits
           resources:
             requests:

@@ -59,7 +59,10 @@ spec:
             type: File
       containers:
         - name: freeswitch
-          image: registry.example.com/vocara/freeswitch:1.10.10
+          # 新镜像必须包含与当前 FS 1.10.10 匹配的 mod_unimrcp.so 及 UniMRCP 运行库。
+          # 先在私有仓库完成构建和推送，再替换下面的实际镜像地址；不要直接 apply
+          # 一个尚未推送的 tag。仓库中的 registry.example.com 本来就是占位地址。
+          image: registry.example.com/vocara/freeswitch:1.10.10-mrcp.1
           command:
             - /usr/local/freeswitch/bin/freeswitch
           args:

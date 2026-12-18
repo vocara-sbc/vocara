@@ -4,6 +4,7 @@ go 1.22
 
 require (
 	github.com/cloudwego/hertz v0.10.1
+	github.com/google/uuid v1.6.0
 	github.com/nats-io/nats.go v1.36.0
 	go.uber.org/zap v1.27.0
 	gorm.io/gorm v1.25.12
@@ -23,7 +24,6 @@ require (
 	github.com/go-sql-driver/mysql v1.7.0 // indirect
 	github.com/golang-jwt/jwt/v5 v5.2.1 // indirect
 	github.com/golang/protobuf v1.5.3 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/hcl v1.0.0 // indirect
 	github.com/jinzhu/copier v0.4.0 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect

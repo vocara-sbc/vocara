@@ -1,0 +1,97 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vocara-voice-runtime
+  namespace: vocara
+  labels:
+    app: vocara-voice-runtime
+    app.kubernetes.io/name: vocara-voice-runtime
+    app.kubernetes.io/part-of: vocara
+spec:
+  type: ClusterIP
+  selector:
+    app: vocara-voice-runtime
+  ports:
+    - name: http
+      port: 8096
+      targetPort: 8096
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vocara-voice-runtime
+  namespace: vocara
+  labels:
+    app: vocara-voice-runtime
+    app.kubernetes.io/name: vocara-voice-runtime
+    app.kubernetes.io/part-of: vocara
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vocara-voice-runtime
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: vocara-voice-runtime
+    spec:
+      enableServiceLinks: false
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: voice-runtime
+          image: registry.example.com/vocara/voice-runtime:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8096
+              protocol: TCP
+          env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: CONFIG_PATH
+              value: /app/config.yaml
+            # Override these addresses when FunASR or Piper uses another Service.
+            - name: VOCARA_PROVIDER_FUNASR_URL
+              value: ws://192.168.100.10:10095
+            - name: VOCARA_PROVIDER_PIPER_BASE_URL
+              value: http://192.168.100.10:8000
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8096
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8096
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: vocara-voice-runtime-config

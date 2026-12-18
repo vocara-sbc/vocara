@@ -22,14 +22,14 @@ func NewInboundRouteRepository() *InboundRouteRepository {
 
 // InboundRoutePageQuery contains inbound reception pagination filters.
 type InboundRoutePageQuery struct {
-	Page        int    `json:"page" query:"page"`
-	PageSize    int    `json:"page_size" query:"page_size"`
-	RouteName   string `json:"route_name" query:"route_name"`
-	RouteCode   string `json:"route_code" query:"route_code"`
-	DID         string `json:"did" query:"did"`
-	QueueID     uint64 `json:"queue_id" query:"queue_id"`
-	Status      *int   `json:"status" query:"status"`
-	Keyword     string `json:"keyword" query:"keyword"`
+	Page      int    `json:"page" query:"page"`
+	PageSize  int    `json:"page_size" query:"page_size"`
+	RouteName string `json:"route_name" query:"route_name"`
+	RouteCode string `json:"route_code" query:"route_code"`
+	DID       string `json:"did" query:"did"`
+	QueueID   uint64 `json:"queue_id" query:"queue_id"`
+	Status    *int   `json:"status" query:"status"`
+	Keyword   string `json:"keyword" query:"keyword"`
 }
 
 // PageQuery executes a paginated inbound reception query.
@@ -141,13 +141,15 @@ func (r *InboundRouteRepository) Update(ctx context.Context, config *model.Inbou
 	db := r.GetDB()
 	tx := WithTenantScope(db.WithContext(ctx).Model(&model.InboundRoute{}), config.TenantID)
 	result := tx.Where("id = ?", config.ID).Updates(map[string]interface{}{
-		"route_name":      config.RouteName,
-		"did":  config.DID,
+		"route_name":       config.RouteName,
+		"did":              config.DID,
 		"welcome_sound":    config.WelcomeSound,
 		"wait_sound":       config.WaitSound,
 		"queue_id":         config.QueueID,
 		"queue_name":       config.QueueName,
 		"skill_group_id":   config.SkillGroupID,
+		"target_type":      config.TargetType,
+		"robot_id":         config.RobotID,
 		"work_time_type":   config.WorkTimeType,
 		"work_time_config": config.WorkTimeConfig,
 		"holiday_ids":      config.HolidayIDs,

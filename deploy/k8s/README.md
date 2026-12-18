@@ -14,6 +14,11 @@ deploy/k8s/
 ├── vocara-acd.yaml         # ACD (intelligent queueing)
 ├── vocara-callctrl.yaml    # Call control
 ├── vocara-push.yaml        # WebSocket real-time push
+├── robot-configmap.yaml    # dialog-engine, voice-runtime, media-gateway and robotctl configuration
+├── vocara-dialog-engine.yaml # Robot flow execution API :8097
+├── vocara-voice-runtime.yaml # ASR/TTS and voice session API :8096
+├── vocara-media-gateway.yaml # FreeSWITCH media gateway :8095/:8094/:8099
+├── vocara-robotctl.yaml    # Robot ESL and call control :8093
 ├── vocara-web.yaml         # Frontend entry point (Nginx: static hosting + five reverse proxy groups)
 ├── freeswitch-sbc.yaml     # FreeSWITCH access-side media node (hostNetwork)
 ├── freeswitch-agent.yaml   # FreeSWITCH agent-side media node (hostNetwork, includes port 5066 Service)
@@ -23,35 +28,30 @@ deploy/k8s/
 
 ## Architecture Overview
 
-```
-                  ┌─────────────────────────┐
-                  │    Ingress (NGINX)      │
-                  │   vocara.example.com    │
-                  └────────────┬────────────┘
-                               │
-                  ┌────────────▼────────────┐
-                  │ vocara-web (Nginx :80)  │
-                  │ Static hosting + proxy  │
-                  └──┬─────┬─────┬────┬─────┘
-                     │     │     │    │
-        ┌────────────▼┐ ┌───▼───┐ │ ┌──▼──────────┐
-        │ vocara-admin│ │vocara-│ │ │vocara-push  │
-        │    (8080)   │ │agent- │ │ │  (8084/WS)  │
-        └─────────────┘ │center │ │ └─────────────┘
-                        │(8081) │ │
-        ┌────────────┐  └───────┘ │
-        │ vocara-    │            │
-        │ callctrl   │◄───────────┤
-        │  (8083)    │  /callapi  │
-        └─────┬──────┘  /agentapi │
-              │ ESL              │
-   ┌──────────▼─────────┐        │
-   │ vocara-fs-agent    │◄───────┘ /sip-ws
-   │ (hostNetwork:5066) │
-   └────────────────────┘
+```text
+                         Ingress / NGINX
+                                  │
+                         vocara-web :80
+              ┌───────────────────┼────────────────────┐
+              │                   │                    │
+        vocara-admin :8080  vocara-agentcenter :8081  vocara-push :8084
+              │                   │                    │
+        vocara-acd :8082    vocara-callctrl :8083 ◄────┘
+              │                   │
+              └─────── queue ─────┴── FS-Agent / agent phones
 
-   MySQL 8.0   Redis 7   NATS JetStream (shared infrastructure for all microservices)
+        vocara-dialog-engine :8097
+                ▲
+        vocara-voice-runtime :8096 ── FunASR / Piper
+                ▲
+        vocara-media-gateway :8095/:8094/:8099
+                ▲ TCP PCM
+             FS-SBC ◄──────── vocara-robotctl :8093 / ESL
+
+        MySQL · Redis · NATS · shared vocara configuration
 ```
+
+The robot voice core uses the same `vocara` namespace and administrative authentication as the business services. FunASR and Piper can run in another namespace or on external hosts; configure their WebSocket and HTTP endpoints in `robot-configmap.yaml`.
 
 ## Deployment Order
 
@@ -98,7 +98,16 @@ kubectl apply -f vocara-agentcenter.yaml
 kubectl apply -f vocara-acd.yaml
 kubectl apply -f vocara-callctrl.yaml
 kubectl apply -f vocara-push.yaml
+
+# Deploy the robot voice core
+kubectl apply -f robot-configmap.yaml
+kubectl apply -f vocara-dialog-engine.yaml
+kubectl apply -f vocara-voice-runtime.yaml
+kubectl apply -f vocara-media-gateway.yaml
+kubectl apply -f vocara-robotctl.yaml
 ```
+
+Replace every `registry.example.com` image reference and every authentication placeholder first. The dialog-engine flow token must match the admin application secret, and the preview token must match between admin and dialog-engine. robotctl must connect to the SBC ESL endpoint, and its media advertise address must be reachable by the SBC.
 
 ### Step 5: Deploy the FreeSWITCH Media Nodes
 
@@ -136,6 +145,11 @@ kubectl apply -f vocara-agentcenter.yaml
 kubectl apply -f vocara-acd.yaml
 kubectl apply -f vocara-callctrl.yaml
 kubectl apply -f vocara-push.yaml
+kubectl apply -f robot-configmap.yaml
+kubectl apply -f vocara-dialog-engine.yaml
+kubectl apply -f vocara-voice-runtime.yaml
+kubectl apply -f vocara-media-gateway.yaml
+kubectl apply -f vocara-robotctl.yaml
 kubectl apply -f freeswitch-sbc.yaml
 kubectl apply -f freeswitch-agent.yaml
 kubectl apply -f vocara-web.yaml
@@ -169,6 +183,18 @@ kubectl -n vocara logs -f deployment/vocara-admin
 # View MySQL logs
 kubectl -n vocara logs -f statefulset/vocara-mysql
 ```
+
+For robot call validation, inspect the four voice-core Deployments and the SBC together:
+
+```bash
+kubectl -n vocara logs -f deployment/vocara-robotctl
+kubectl -n vocara logs -f deployment/vocara-media-gateway
+kubectl -n vocara logs -f deployment/vocara-voice-runtime
+kubectl -n vocara logs -f deployment/vocara-dialog-engine
+kubectl -n vocara exec deployment/vocara-fs-sbc -- fs_cli -x "show channels"
+```
+
+Check the same call ID across media connection, ASR final, dialog drive, transfer, ACD allocation, and agent ringing. Diagnostic bundles may contain call metadata, configuration, and credentials-related environment details; review them before sharing outside the deployment team.
 
 ### Test Service Connectivity
 
@@ -224,6 +250,11 @@ Common environment variables:
 | VOCARA_FS_DIALPLAN_SBC_PEER | fs_dialplan.sbc_peer |
 | VOCARA_FS_DIALPLAN_AGENT_EXTERNAL | fs_dialplan.agent_external |
 | VOCARA_ACD_AGENT_CENTER_TOKEN | acd.agent_center_token |
+| VOCARA_PREVIEW_INTERNAL_TOKEN | preview.internal_token on admin and dialog-engine |
+| VOCARA_FLOW_INTERNAL_TOKEN | flow.internal_token on dialog-engine |
+| VOCARA_ANSWER_MEDIA_ADVERTISE_HOST | answer_media.advertise_host on robotctl |
+| VOCARA_PROVIDER_FUNASR_URL | provider.funasr.url on voice-runtime |
+| VOCARA_PROVIDER_PIPER_BASE_URL | provider.piper.base_url on voice-runtime |
 
 ### Method 3: Use Secrets (Recommended for Production)
 
@@ -327,6 +358,10 @@ The following are the default resource configurations. Adjust them based on your
 | vocara-acd | 100m | 500m | 128Mi | 512Mi | 2 |
 | vocara-callctrl | 100m | 500m | 128Mi | 512Mi | 2 |
 | vocara-push | 100m | 500m | 256Mi | 512Mi | 3 |
+| vocara-dialog-engine | 100m | 1000m | 128Mi | 512Mi | 1 |
+| vocara-voice-runtime | 100m | 2000m | 128Mi | 1Gi | 1 |
+| vocara-media-gateway | 100m | 1000m | 128Mi | 512Mi | 1 |
+| vocara-robotctl | 100m | 1000m | 128Mi | 512Mi | 1 |
 | MySQL | 250m | 1000m | 512Mi | 1Gi | 1 |
 | Redis | 100m | 500m | 128Mi | 512Mi | 1 |
 | NATS | 100m | 500m | 128Mi | 512Mi | 1 |
@@ -371,6 +406,7 @@ The following are the default resource configurations. Adjust them based on your
 
 - The `vocara-mysql-initdb` ConfigMap is mounted at `/docker-entrypoint-initdb.d/`, and MySQL executes its database creation statements on first startup.
 - The baseline database and table DDL is located in `db/migrations/001_init_schema.sql` in the repository. For delivery, add this SQL to the initdb ConfigMap so that it runs on first startup.
+- Apply incremental migrations in filename order. `002_robot_integration.sql` adds robot, flow, outbound-task, list, and inbound-route fields required by the current management APIs. Do not replay non-idempotent ALTER statements.
 - Each service maintains its own schema using GORM AutoMigrate, controlled by the `mysql.auto_migrate` configuration item (enabled by default for vocara-admin; vocara-callctrl maintains the call detail record table during startup).
 
 ### 6. FreeSWITCH Media Nodes
@@ -378,6 +414,7 @@ The following are the default resource configurations. Adjust them based on your
 - FreeSWITCH handles media and protocol processing and includes two nodes: FS-SBC (carrier access side) and FS-Agent (agent side).
 - The deployment manifests are `freeswitch-sbc.yaml` and `freeswitch-agent.yaml`. They run with hostNetwork and privileged containers, and mount configuration and recordings through hostPath.
 - vocara-callctrl connects to FS-Agent through ESL (8021). The node IP is injected through `VOCARA_ESL_HOST`, and the ESL password through `VOCARA_ESL_PASSWORD`.
+- vocara-robotctl connects to the SBC through a separate ESL configuration. Its `VOCARA_ANSWER_MEDIA_ADVERTISE_HOST` value must be the media-gateway node address reachable by the SBC. TCP 8099 carries robot PCM media; restrict it to the trusted SBC network.
 - SIP ports: FS-SBC internal 5060 / external 5080; FS-Agent 5060/5080 and WebRTC 5066/7443.
 - Node configuration directory content comes from the conf directory for the corresponding node under `freeswitch/` in the core repository.
 

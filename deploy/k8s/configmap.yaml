@@ -116,6 +116,14 @@ data:
       agent_external: ""        # VOCARA_FS_DIALPLAN_AGENT_EXTERNAL: host:port
       gateway: carrier          # VOCARA_FS_DIALPLAN_GATEWAY: carrier gateway name
 
+    preview:
+      dialog_engine_url: http://vocara-dialog-engine:8097
+      robotctl_url: http://vocara-robotctl:8093
+      internal_token: ""        # VOCARA_PREVIEW_INTERNAL_TOKEN: must match dialog-engine preview.internal_token
+      timeout: 10s
+      call_graph_ttl: 2h
+      context: robot
+
 ---
 # vocara-agentcenter agent center configuration
 apiVersion: v1

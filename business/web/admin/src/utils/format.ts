@@ -22,6 +22,15 @@ export function formatUnixTime(ts?: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+// 将 ISO 时间/时间戳格式化为 YYYY-MM-DD HH:mm:ss；空值或无法解析时返回占位符/原值
+export function formatDateTime(value?: string | number | Date | null): string {
+  if (value === undefined || value === null || value === '') return '-'
+  const d = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(d.getTime())) return String(value)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
 // 将日期对象格式化为 YYYY-MM-DD
 export function formatDate(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0')

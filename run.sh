@@ -3,14 +3,16 @@
 # Vocara 开发与构建统一入口（Linux / macOS / Git Bash）
 #
 # 用法：./run.sh <命令> [参数]
-#   dev [services|web] [local|standard]
+#   dev [services|web|core] [local|standard]
 #                              开发模式：后端 go run 源码 + 前端 vite dev（默认全部）
+#                                core 只启动四个 robot 语音核心
 #                                默认配置集 local（config.local.yaml，开发联调环境），
 #                                显式 standard 切回本机标准 config.yaml；
 #                                也可用环境变量 VOCARA_CONFIG_PROFILE 指定
 #   build [os]          构建产物包到 dist（os：本机 | linux | windows）
 #   start [services|web] 产物模式：后端运行 dist 二进制 + 前端 vite dev
-#   stop                停止由本脚本启动的进程
+#   stop [core]         停止由本脚本启动的进程；stop core 只停止 robot 核心
+#   robot <命令>        单独管理 robot 核心：start/stop/restart/status
 #   image <服务|web|all> 构建 Docker 镜像（在 Linux 构建平台执行）
 #   help                显示帮助
 #
@@ -20,8 +22,12 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_DIR="$(cd "$ROOT_DIR/.." && pwd)"
 PROC_FILE="$ROOT_DIR/.run_processes"
 LOG_DIR="$ROOT_DIR/logs"
+ROBOT_LOG_DIR="$LOG_DIR/robot"
+RUN_DIR="$ROOT_DIR/.run"
+ROBOT_PROC_FILE="$RUN_DIR/robot-processes"
 DIST_DIR="$ROOT_DIR/dist"
 
 # 固定 Go 1.22 工具链（项目 go.mod 基线为 1.22；可用 VOCARA_GOTOOLCHAIN 覆盖）
@@ -61,7 +67,9 @@ SERVICES=(
   "vocara-push|8084|business/services/push/cmd|business/services/push/configs/config.yaml|business/services/push/configs/config.local.yaml|push.yaml"
 )
 
-# 预编译交付的服务：不随本仓库源码 go build / go run，直接运行 bin/ 下随仓库提供的二进制。
+# callctrl 以预编译二进制方式启动，避免 dev 循环再嵌套一层 go run。
+# 检测到 Go 时会先从 core/callctrl 重建，防止源码已改但仍运行旧二进制；
+# 如需跳过，可设置 VOCARA_REBUILD_CALLCTRL=0。
 is_prebuilt() { [ "$1" = "vocara-callctrl" ]; }
 
 # Docker 镜像构建时各服务的编译入口
@@ -75,7 +83,7 @@ image_pkg() {
   esac
 }
 
-mkdir -p "$LOG_DIR"
+mkdir -p "$LOG_DIR" "$ROBOT_LOG_DIR" "$RUN_DIR"
 
 # 端口占用检测（lsof / netstat 双实现，兼容 Git Bash）
 port_in_use() {
@@ -118,6 +126,219 @@ stop_pid_tree() {
 }
 
 # ============================================================
+# robot 语音核心：dialog-engine / voice-runtime / media-gateway / robotctl
+# 源码位于 ../core，日志位于 logs/robot，独立进程记录位于 .run/robot-processes。
+# ============================================================
+ROBOT_CORE_SERVICES=(
+  "dialog-engine|8097|core/dialog-engine"
+  "voice-runtime|8096|core/voice-runtime"
+  "media-gateway|8095|core/media-gateway"
+  "robotctl|8093|core/robotctl"
+)
+
+forget_robot_process_record() {
+  local name="$1" tmp
+  [ -f "$ROBOT_PROC_FILE" ] || return 0
+  tmp="$RUN_DIR/robot-processes.tmp.$$"
+  awk -F'|' -v service="$name" '$1 != service' "$ROBOT_PROC_FILE" > "$tmp"
+  mv "$tmp" "$ROBOT_PROC_FILE"
+}
+
+decode_yaml_scalar() {
+  local raw="$1" value=""
+  if [[ "$raw" == \"* ]]; then
+    value="${raw#\"}"
+    value="${value%%\"*}"
+    value="${value//\\\"/\"}"
+    value="${value//\\\\/\\}"
+  elif [[ "$raw" == \'* ]]; then
+    value="${raw#\'}"
+    value="${value%%\'*}"
+  else
+    value="${raw%%[[:space:]]#*}"
+    value="${raw%% #*}"
+    value="${value//[[:space:]]/}"
+  fi
+  printf '%s' "$value"
+}
+
+# dialog-engine reads published graphs through admin's internal API. Use the
+# same app secret as the selected admin profile without printing its value.
+read_vocara_admin_secret() {
+  local profile="${CONFIG_PROFILE:-${VOCARA_CONFIG_PROFILE:-local}}"
+  local file="$ROOT_DIR/business/services/admin/configs/config.yaml" raw
+  if [ "$profile" != "standard" ] && [ -f "$ROOT_DIR/business/services/admin/configs/config.local.yaml" ]; then
+    file="$ROOT_DIR/business/services/admin/configs/config.local.yaml"
+  fi
+  [ -f "$file" ] || return 0
+  raw="$(awk '
+    /^app:[[:space:]]*(#.*)?$/ { in_app=1; next }
+    in_app && /^[^[:space:]#]/ { in_app=0 }
+    in_app && /^[[:space:]]+secret_key:/ {
+      sub(/^[[:space:]]+secret_key:[[:space:]]*/, "", $0)
+      sub(/\r$/, "", $0)
+      print $0
+      exit
+    }
+  ' "$file")"
+  decode_yaml_scalar "$raw"
+}
+
+reuse_vocara_flow_config() {
+  FLOW_INTERNAL_TOKEN_OVERRIDE="${VOCARA_FLOW_INTERNAL_TOKEN:-${VOCARA_APP_SECRET_KEY:-}}"
+  if [ -z "$FLOW_INTERNAL_TOKEN_OVERRIDE" ]; then
+    FLOW_INTERNAL_TOKEN_OVERRIDE="$(read_vocara_admin_secret)"
+  fi
+  if [ -z "$FLOW_INTERNAL_TOKEN_OVERRIDE" ]; then
+    warn "未取得 admin internal token；正式话术图加载可能被拒绝，请设置 VOCARA_FLOW_INTERNAL_TOKEN"
+  fi
+}
+
+# 从 vocara-callctrl Deployment 的环境变量读取 FS ESL 密码。
+# 只注入 robotctl 子进程环境，不把密码复制到配置、输出或日志。
+read_vocara_callctrl_env() {
+  local name="$1" file="$ROOT_DIR/deploy/k8s/vocara-callctrl.yaml" raw
+  [ -f "$file" ] || return 0
+  raw="$(awk -v wanted="$name" '
+    /^[[:space:]]*-[[:space:]]*name:/ {
+      current=$0
+      sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "", current)
+      gsub(/[[:space:]"\r]/, "", current)
+      next
+    }
+    current == wanted && /^[[:space:]]*value:/ {
+      sub(/^[[:space:]]*value:[[:space:]]*/, "", $0)
+      sub(/\r$/, "", $0)
+      print $0
+      exit
+    }
+  ' "$file")"
+  decode_yaml_scalar "$raw"
+}
+
+reuse_vocara_esl_config() {
+  local value password_from_callctrl=false
+  ROBOTCTL_ESL_HOST_OVERRIDE="${ROBOTCTL_ESL_HOST:-${VOCARA_ESL_HOST:-}}"
+  ROBOTCTL_ESL_PORT_OVERRIDE="${ROBOTCTL_ESL_PORT:-${VOCARA_ESL_PORT:-}}"
+  ROBOTCTL_ESL_PASSWORD_OVERRIDE="${ROBOTCTL_ESL_PASSWORD:-${VOCARA_ESL_PASSWORD:-}}"
+
+  if [ -z "${ROBOTCTL_ESL_PASSWORD_OVERRIDE:-}" ]; then
+    value="$(read_vocara_callctrl_env VOCARA_ESL_PASSWORD)"
+    if [ -n "$value" ]; then
+      ROBOTCTL_ESL_PASSWORD_OVERRIDE="$value"
+      password_from_callctrl=true
+    fi
+  fi
+
+  if [ -n "${ROBOTCTL_ESL_HOST_OVERRIDE:-}" ]; then
+    info "robotctl ESL 地址由环境变量覆盖：${ROBOTCTL_ESL_HOST_OVERRIDE}:${ROBOTCTL_ESL_PORT_OVERRIDE:-8021}"
+  else
+    info "robotctl 使用 config.yaml 中的 ESL 地址和端口（当前默认 FS-SBC 192.168.100.10:8021）"
+  fi
+  if [ -z "${ROBOTCTL_ESL_PASSWORD_OVERRIDE:-}" ]; then
+    warn "未取得 ESL 密码；如 FS 需要认证，请通过 ROBOTCTL_ESL_PASSWORD 提供"
+  elif [ "$password_from_callctrl" = true ] && [ -z "${ROBOTCTL_ESL_HOST_OVERRIDE:-}" ]; then
+    warn "当前使用 config.yaml 的 ESL 地址，但密码复用了 vocara-callctrl；若 SBC 认证失败，请用 ROBOTCTL_ESL_PASSWORD 指定 SBC 密码"
+  fi
+}
+
+start_robot_service() {
+  local row="$1"
+  IFS='|' read -r name port entry <<< "$row"
+  local work_dir="$REPO_DIR/$entry"
+
+  if port_in_use "$port"; then
+    warn "$name 端口 $port 已被占用，跳过启动（不会接管或停止该进程）"
+    return 0
+  fi
+  if [ ! -f "$work_dir/cmd/main.go" ]; then
+    error "$name 源码入口不存在：$work_dir/cmd/main.go"
+    return 1
+  fi
+
+  info "启动 $name（端口 $port，robot core）"
+  (
+    cd "$work_dir"
+    # 各核心模块通过自己的 go.mod 和相对 replace 固定依赖；不要让其他模块的
+    # workspace 依赖版本进入 robot 服务。
+    export GOWORK=off
+    if [ "$name" = "dialog-engine" ]; then
+      [ -n "${FLOW_INTERNAL_TOKEN_OVERRIDE:-}" ] && export VOCARA_FLOW_INTERNAL_TOKEN="$FLOW_INTERNAL_TOKEN_OVERRIDE"
+    fi
+    if [ "$name" = "robotctl" ]; then
+      [ -n "${ROBOTCTL_ESL_HOST_OVERRIDE:-}" ] && export VOCARA_ESL_HOST="$ROBOTCTL_ESL_HOST_OVERRIDE"
+      [ -n "${ROBOTCTL_ESL_PORT_OVERRIDE:-}" ] && export VOCARA_ESL_PORT="$ROBOTCTL_ESL_PORT_OVERRIDE"
+      [ -n "${ROBOTCTL_ESL_PASSWORD_OVERRIDE:-}" ] && export VOCARA_ESL_PASSWORD="$ROBOTCTL_ESL_PASSWORD_OVERRIDE"
+      [ -n "${ROBOTCTL_MEDIA_ENABLED:-}" ] && export VOCARA_ANSWER_MEDIA_ENABLED="$ROBOTCTL_MEDIA_ENABLED"
+      [ -n "${ROBOTCTL_MEDIA_WS_BASE_URL:-}" ] && export VOCARA_ANSWER_MEDIA_WS_BASE_URL="$ROBOTCTL_MEDIA_WS_BASE_URL"
+      [ -n "${ROBOTCTL_MEDIA_ADVERTISE_HOST:-}" ] && export VOCARA_ANSWER_MEDIA_ADVERTISE_HOST="$ROBOTCTL_MEDIA_ADVERTISE_HOST"
+      [ -n "${ROBOTCTL_MEDIA_PORT:-}" ] && export VOCARA_ANSWER_MEDIA_PORT="$ROBOTCTL_MEDIA_PORT"
+      [ -n "${ROBOTCTL_MEDIA_TCP_PORT:-}" ] && export VOCARA_ANSWER_MEDIA_TCP_PORT="$ROBOTCTL_MEDIA_TCP_PORT"
+      [ -n "${ROBOTCTL_MEDIA_PATH:-}" ] && export VOCARA_ANSWER_MEDIA_PATH="$ROBOTCTL_MEDIA_PATH"
+      [ -n "${ROBOTCTL_MEDIA_SAMPLE_RATE:-}" ] && export VOCARA_ANSWER_MEDIA_SAMPLE_RATE="$ROBOTCTL_MEDIA_SAMPLE_RATE"
+      [ -n "${ROBOTCTL_MEDIA_PROTOCOL:-}" ] && export VOCARA_ANSWER_MEDIA_PROTOCOL="$ROBOTCTL_MEDIA_PROTOCOL"
+      [ -n "${ROBOTCTL_MEDIA_START_COMMAND:-}" ] && export VOCARA_ANSWER_MEDIA_START_COMMAND="$ROBOTCTL_MEDIA_START_COMMAND"
+      [ -n "${ROBOTCTL_MEDIA_TIMEOUT_SEC:-}" ] && export VOCARA_ANSWER_MEDIA_TIMEOUT_SEC="$ROBOTCTL_MEDIA_TIMEOUT_SEC"
+    fi
+    exec go run ./cmd
+  ) >> "$ROBOT_LOG_DIR/$name.log" 2>&1 &
+  local pid=$!
+  forget_robot_process_record "$name"
+  echo "$name|$port|$pid||core" >> "$ROBOT_PROC_FILE"
+}
+
+start_robot_core() {
+  if [ "${VOCARA_WITH_ROBOT:-1}" = "0" ]; then
+    info "VOCARA_WITH_ROBOT=0，跳过 robot 语音核心"
+    return 0
+  fi
+  command -v go >/dev/null 2>&1 || { error "未检测到 Go，请先安装 Go 1.22+"; exit 1; }
+  touch "$ROBOT_PROC_FILE"
+  reuse_vocara_esl_config
+  reuse_vocara_flow_config
+  local row
+  for row in "${ROBOT_CORE_SERVICES[@]}"; do
+    start_robot_service "$row" || warn "robot core 启动失败：$row"
+  done
+  info "robot core 日志：$ROBOT_LOG_DIR/"
+}
+
+stop_robot_core() {
+  if [ ! -f "$ROBOT_PROC_FILE" ]; then
+    info "没有 robot core 进程记录；不会按端口停止未知进程"
+    return 0
+  fi
+  local count=0 name port pid _winpid _group
+  while IFS='|' read -r name port pid _winpid _group; do
+    [ -z "${name:-}" ] && continue
+    if [ -n "${pid:-}" ]; then
+      stop_pid_tree "$pid" "$port"
+      info "已停止 $name（端口 $port）"
+      count=$((count + 1))
+    fi
+  done < "$ROBOT_PROC_FILE"
+  rm -f "$ROBOT_PROC_FILE"
+  success "已停止 $count 个由本脚本记录的 robot core 进程"
+}
+
+show_robot_status() {
+  local row name port _
+  echo "Robot 语音核心状态："
+  for row in "${ROBOT_CORE_SERVICES[@]}"; do
+    IFS='|' read -r name port _ <<< "$row"
+    if port_in_use "$port"; then
+      echo "  [监听中] $name  http://127.0.0.1:$port"
+    else
+      echo "  [未启动] $name  端口 $port"
+    fi
+  done
+  if [ -f "$ROBOT_PROC_FILE" ]; then
+    echo "进程记录：$ROBOT_PROC_FILE"
+  fi
+  echo "日志目录：$ROBOT_LOG_DIR"
+}
+
+# ============================================================
 # dev：源码开发模式（go run + vite）
 # ============================================================
 start_dev_services() {
@@ -153,8 +374,19 @@ start_dev_services() {
     cd "$ROOT_DIR"
     if is_prebuilt "$name"; then
       local bin="$ROOT_DIR/$entry"
-      $IS_WINDOWS && bin="$bin.exe"
-      [ -f "$bin" ] || { error "预编译二进制缺失：$bin（请先在 core 仓库执行 make sync）"; exit 1; }
+      local bin_name="vocara-callctrl"
+      if $IS_WINDOWS; then
+        bin="$bin.exe"
+        bin_name="$bin_name.exe"
+      fi
+      if [ "${VOCARA_REBUILD_CALLCTRL:-1}" != "0" ] && command -v go >/dev/null 2>&1; then
+        info "从 core/callctrl 重建 $name..."
+        if ! (cd "$REPO_DIR/core/callctrl" && GOWORK=off go build -o "../../vocara/bin/$bin_name" ./cmd); then
+          error "$name 编译失败，已停止本次启动，避免继续运行旧二进制"
+          exit 1
+        fi
+      fi
+      [ -f "$bin" ] || { error "二进制缺失：$bin（可在 core/callctrl 执行 go build -o ../../vocara/bin/$bin_name ./cmd）"; exit 1; }
       CONFIG_PATH="$ROOT_DIR/$cfg" nohup "$bin" >> "$LOG_DIR/${name#vocara-}.startup.log" 2>&1 &
     else
       CONFIG_PATH="$ROOT_DIR/$cfg" nohup go run "./$entry" >> "$LOG_DIR/${name#vocara-}.startup.log" 2>&1 &
@@ -165,7 +397,8 @@ start_dev_services() {
     sleep 0.5
   done
 
-  success "已启动 $started 个后端服务"
+  start_robot_core
+  success "Vocara 后端启动命令已执行（本次新启动 $started 个服务）"
   show_service_urls
 }
 
@@ -217,7 +450,10 @@ show_service_urls() {
   echo "  acd         -> http://localhost:8082"
   echo "  callctrl    -> http://localhost:8083"
   echo "  push        -> ws://localhost:8084/ws"
-  info "停止： ./run.sh stop"
+  echo "  robot core  -> dialog-engine 8097 / voice-runtime 8096"
+  echo "                 media-gateway 8095 / robotctl 8093"
+  echo "                 日志： logs/robot/"
+  info "停止： ./run.sh stop（同时停止 robot core）"
 }
 
 # ============================================================
@@ -276,6 +512,7 @@ cleanup_orphan_ports() {
 
 stop_all() {
   info "停止由本脚本启动的进程..."
+  stop_robot_core
   local killed=0
   if [ -f "$PROC_FILE" ]; then
     while read -r name port pid _; do
@@ -684,10 +921,13 @@ show_help() {
   echo "用法： ./run.sh <命令> [参数]"
   echo ""
   echo "命令："
-  echo -e "  ${OK}dev [services|web] [local|standard]${RESET} 开发模式：go run + vite（默认 local 联调配置，standard 走本机标准配置）"
+  echo -e "  ${OK}dev [services|web|core] [local|standard]${RESET} 开发模式：go run + vite（默认 local 联调配置，standard 走本机标准配置）"
+  echo "       dev all/services 默认同时启动 robot 四个语音核心；dev core 只启动语音核心"
+  echo "       VOCARA_WITH_ROBOT=0 可在 all/services 模式跳过 robot"
   echo -e "  ${OK}build [linux|windows|darwin]${RESET}   构建产物包到 dist（默认本机平台）"
   echo -e "  ${OK}start [services|web]${RESET}           产物模式：dist 二进制 + vite dev"
-  echo -e "  ${OK}stop${RESET}                           停止由本脚本启动的进程"
+  echo -e "  ${OK}stop [core|robot]${RESET}              停止本脚本启动的进程；加 core 只停止 robot"
+  echo -e "  ${OK}robot <start|stop|restart|status>${RESET} 单独管理四个 robot 语音核心"
   echo -e "  ${OK}image <服务|web|all>${RESET}           构建 Docker 镜像（Linux 构建平台）"
   echo -e "  ${OK}help${RESET}                           显示此帮助"
   echo ""
@@ -710,7 +950,12 @@ case "$CMD" in
       all)      start_dev_services; start_web ;;
       services) start_dev_services ;;
       web)      start_web ;;
-      *) error "未知参数：$ARG"; exit 1 ;;
+      core|robot)
+        echo -e "${OK}=== robot 语音核心开发模式 ===${RESET}"
+        start_robot_core
+        success "robot core 启动命令已执行，编译和初始化仍可能需要一些时间"
+        ;;
+      *) error "未知参数：$ARG（可选 all / services / web / core）"; exit 1 ;;
     esac
     ;;
   build)
@@ -727,7 +972,34 @@ case "$CMD" in
       *) error "未知参数：$ARG"; exit 1 ;;
     esac
     ;;
-  stop)  stop_all ;;
+  stop)
+    case "${2:-}" in
+      "") stop_all ;;
+      core|robot) stop_robot_core ;;
+      *) error "stop 不支持参数：$2（可选 core）"; exit 1 ;;
+    esac
+    ;;
+  robot)
+    ROBOT_ACTION="${2:-start}"
+    case "$ROBOT_ACTION" in
+      start|dev)
+        start_robot_core
+        success "robot core 启动命令已执行，编译和初始化仍可能需要一些时间"
+        ;;
+      stop) stop_robot_core ;;
+      restart)
+        stop_robot_core
+        start_robot_core
+        success "robot core 重启命令已执行"
+        ;;
+      status) show_robot_status ;;
+      help|-h|--help)
+        echo "用法：./run.sh robot <start|stop|restart|status>"
+        echo "日志：$ROBOT_LOG_DIR；进程记录：$ROBOT_PROC_FILE"
+        ;;
+      *) error "未知 robot 命令：$ROBOT_ACTION（可选 start / stop / restart / status）"; exit 1 ;;
+    esac
+    ;;
   image) image_cmd "${2:-}" ;;
   help)  show_help ;;
   *)
