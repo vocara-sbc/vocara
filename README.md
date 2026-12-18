@@ -138,6 +138,7 @@ See [deploy/k8s/README.md](deploy/k8s/README.md) for full steps, configuration, 
 | Document | Description |
 |------|------|
 | [简体中文说明](README.zh-CN.md) | 中文功能、开发启动、数据库和部署说明 |
+| [Product website](https://vocara-sbc.github.io/vocara/) | GitHub Pages introduction; static source in `website/` |
 | [Package guide](deploy/README.md) | `dist/` layout and single-machine usage |
 | [Kubernetes deployment](deploy/k8s/README.md) | Cluster deployment steps, configuration, scaling, and FAQ |
 | [Core modules](../core/README.md) | callctrl, robot voice components, builds, and FreeSWITCH assets |

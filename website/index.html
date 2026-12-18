@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Vocara 呼叫中心与智能语音机器人：统一来电接待、智能排队、坐席协作、话术流程、人机转接、外呼任务和通话记录。">
+  <meta name="theme-color" content="#f3f5ef">
+  <meta property="og:title" content="Vocara — 让每一通来电得到恰当回应">
+  <meta property="og:description" content="从客户来电、坐席接待到机器人对话和人工转接，让每一次沟通进入合适的下一步。">
+  <meta property="og:type" content="website">
+  <title>Vocara · 呼叫中心与智能机器人</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23173d32'/%3E%3Cpath d='M16 33h6l5-14 8 28 5-14h8' fill='none' stroke='%23c9f277' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f3f5ef;
+      --surface: #fbfcf8;
+      --ink: #15251f;
+      --muted: #64716a;
+      --line: #d8ded5;
+      --green: #176b50;
+      --green-dark: #12382e;
+      --green-deep: #0d2922;
+      --lime: #c9f277;
+      --soft-lime: #e9f7ce;
+      --radius: 22px;
+      --shadow: 0 24px 70px rgba(21, 37, 31, .09);
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; scroll-padding-top: 92px; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 16px;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; }
+    a:focus-visible, button:focus-visible {
+      outline: 3px solid #79a947;
+      outline-offset: 4px;
+      border-radius: 5px;
+    }
+    .container { width: min(1160px, calc(100% - 48px)); margin: 0 auto; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0 0 20px;
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: .08em;
+    }
+    .eyebrow::before { content: ""; width: 22px; height: 2px; background: currentColor; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1, h2, h3 { line-height: 1.25; }
+    h2 {
+      margin-bottom: 18px;
+      font-size: clamp(30px, 4vw, 46px);
+      font-weight: 720;
+      letter-spacing: -.035em;
+    }
+    h3 { margin-bottom: 10px; font-size: 19px; }
+    .section { padding: 104px 0; }
+    .section-intro { max-width: 680px; margin-bottom: 48px; color: var(--muted); font-size: 17px; }
+
+    .site-header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid rgba(216, 222, 213, .72);
+      background: rgba(243, 245, 239, .9);
+      backdrop-filter: blur(16px);
+    }
+    .nav { min-height: 74px; display: flex; align-items: center; justify-content: space-between; gap: 28px; }
+    .brand { display: inline-flex; align-items: center; gap: 11px; font-size: 21px; font-weight: 760; letter-spacing: -.03em; }
+    .brand-mark { width: 35px; height: 35px; display: grid; place-items: center; border-radius: 10px; background: var(--green-dark); }
+    .brand-mark svg { width: 24px; height: 24px; }
+    .nav-links { display: flex; align-items: center; gap: 30px; font-size: 14px; color: #4c5d54; }
+    .nav-links a:hover { color: var(--green); }
+    .nav-doc {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 15px;
+      border: 1px solid #c8d1c6;
+      border-radius: 999px;
+      color: var(--ink) !important;
+      font-weight: 600;
+    }
+    .nav-doc:hover { border-color: var(--green); background: var(--surface); }
+
+    .hero { position: relative; overflow: hidden; padding: 88px 0 94px; }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image: radial-gradient(rgba(23, 107, 80, .10) 1px, transparent 1px);
+      background-size: 26px 26px;
+      mask-image: linear-gradient(90deg, transparent 0, #000 55%, #000 100%);
+    }
+    .hero-grid { position: relative; display: grid; grid-template-columns: 1.04fr .96fr; align-items: center; gap: 70px; }
+    .hero h1 {
+      max-width: 650px;
+      margin-bottom: 26px;
+      font-size: clamp(44px, 5.7vw, 72px);
+      font-weight: 740;
+      letter-spacing: -.055em;
+    }
+    .hero h1 em { color: var(--green); font-style: normal; }
+    .hero-lead { max-width: 560px; margin-bottom: 34px; color: var(--muted); font-size: 18px; line-height: 1.85; }
+    .actions { display: flex; flex-wrap: wrap; gap: 13px; }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 48px;
+      padding: 11px 22px;
+      border: 0;
+      border-radius: 12px;
+      font-size: 15px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: transform .18s ease, background .18s ease, border-color .18s ease;
+    }
+    .button:hover { transform: translateY(-2px); }
+    .button-primary { background: var(--green-dark); color: #fff; }
+    .button-primary:hover { background: #194c3d; }
+    .button-secondary { border: 1px solid #c6d0c4; background: rgba(251, 252, 248, .65); }
+    .button-secondary:hover { border-color: var(--green); }
+    .hero-meta { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 35px; color: #68796f; font-size: 13px; }
+    .hero-meta span { display: inline-flex; align-items: center; gap: 7px; }
+    .hero-meta span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #79a45f; }
+
+    .journey {
+      position: relative;
+      padding: 30px;
+      border-radius: 28px;
+      background: var(--green-deep);
+      color: #f4f8f1;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .journey::after {
+      content: "";
+      position: absolute;
+      width: 280px;
+      height: 280px;
+      right: -130px;
+      top: -140px;
+      border: 1px solid rgba(201, 242, 119, .18);
+      border-radius: 50%;
+      box-shadow: 0 0 0 42px rgba(201, 242, 119, .035), 0 0 0 84px rgba(201, 242, 119, .025);
+    }
+    .journey-head { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; margin-bottom: 27px; color: #a9bdb4; font-size: 12px; }
+    .journey-badge { padding: 3px 10px; border: 1px solid #45665a; border-radius: 999px; color: var(--lime); }
+    .journey-path { position: relative; z-index: 1; display: grid; gap: 10px; }
+    .journey-node {
+      display: grid;
+      grid-template-columns: 37px 1fr auto;
+      align-items: center;
+      gap: 13px;
+      min-height: 70px;
+      padding: 13px 15px;
+      border: 1px solid rgba(255,255,255,.10);
+      border-radius: 14px;
+      background: rgba(255,255,255,.045);
+    }
+    .journey-node.is-accent { border-color: rgba(201, 242, 119, .35); background: rgba(201, 242, 119, .08); }
+    .journey-index {
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      border-radius: 10px;
+      background: rgba(255,255,255,.08);
+      color: var(--lime);
+      font-size: 12px;
+    }
+    .journey-node strong { display: block; font-size: 14px; font-weight: 620; }
+    .journey-node small { display: block; margin-top: 1px; color: #9eb3a9; font-size: 11px; }
+    .journey-tag { color: var(--lime); font-size: 11px; white-space: nowrap; }
+    .journey-line { width: 1px; height: 9px; margin: -6px auto; background: #48655a; }
+    .journey-foot { position: relative; z-index: 1; margin: 23px 0 0; padding-top: 18px; border-top: 1px solid rgba(255,255,255,.09); color: #90a89d; font-size: 12px; }
+
+    .capability-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .capability { min-height: 230px; padding: 30px; border: 1px solid var(--line); border-radius: 18px; background: rgba(251, 252, 248, .66); }
+    .capability:hover { border-color: #aabca9; background: var(--surface); }
+    .cap-icon { width: 38px; height: 38px; display: grid; place-items: center; margin-bottom: 25px; border-radius: 11px; background: #e7ede3; color: var(--green); }
+    .cap-icon svg { width: 20px; height: 20px; }
+    .capability p { margin-bottom: 0; color: var(--muted); font-size: 14px; }
+
+    .scenario-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .scenario { padding: 27px 24px; border-radius: 17px; background: #e9ede4; }
+    .scenario-number { display: block; margin-bottom: 32px; color: #718576; font-size: 12px; }
+    .scenario h3 { font-size: 17px; }
+    .scenario p { margin: 0; color: var(--muted); font-size: 13px; }
+
+    .robot-section { background: var(--green-dark); color: #f4f8f1; }
+    .robot-grid { display: grid; grid-template-columns: .85fr 1.15fr; gap: 80px; align-items: start; }
+    .robot-section .eyebrow { color: var(--lime); }
+    .robot-section .section-intro { color: #adc0b6; }
+    .robot-points { display: grid; gap: 14px; margin-top: 34px; }
+    .robot-point { padding: 17px 0; border-top: 1px solid rgba(255,255,255,.11); }
+    .robot-point strong { display: block; margin-bottom: 4px; font-size: 15px; }
+    .robot-point span { color: #a9bdb3; font-size: 13px; }
+    .handoff-card { padding: 34px; border: 1px solid rgba(255,255,255,.12); border-radius: 24px; background: rgba(7, 31, 24, .34); }
+    .handoff-title { display: flex; justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+    .handoff-title h3 { margin: 0; font-size: 22px; }
+    .handoff-title span { color: var(--lime); font-size: 12px; white-space: nowrap; }
+    .handoff-steps { display: grid; }
+    .handoff-step { position: relative; display: grid; grid-template-columns: 42px 1fr; gap: 18px; padding-bottom: 29px; }
+    .handoff-step:last-child { padding-bottom: 0; }
+    .handoff-step::after { content: ""; position: absolute; left: 20px; top: 43px; bottom: 3px; width: 1px; background: #3d5e51; }
+    .handoff-step:last-child::after { display: none; }
+    .step-number { width: 41px; height: 41px; display: grid; place-items: center; border: 1px solid #45665a; border-radius: 50%; color: var(--lime); font-size: 12px; }
+    .handoff-step strong { display: block; margin: 6px 0 4px; font-size: 16px; }
+    .handoff-step p { margin: 0; color: #a9bdb3; font-size: 13px; }
+    .handoff-note { margin: 28px 0 0; padding: 15px 17px; border-radius: 11px; background: rgba(201, 242, 119, .08); color: #c0d1c7; font-size: 12px; }
+
+    .screenshot-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; }
+    .shot {
+      margin: 0;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--surface);
+      box-shadow: 0 12px 36px rgba(21,37,31,.055);
+    }
+    .shot-button { display: block; width: 100%; padding: 0; border: 0; background: #e7ebe4; cursor: zoom-in; }
+    .shot img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; transition: transform .25s ease; }
+    .shot-button:hover img { transform: scale(1.015); }
+    .shot figcaption { display: flex; justify-content: space-between; gap: 16px; padding: 17px 20px; }
+    .shot-title { font-size: 14px; font-weight: 650; }
+    .shot-expand { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .screenshot-note { margin: 22px 0 0; color: var(--muted); font-size: 12px; }
+    .shot-dialog { width: min(1500px, calc(100% - 36px)); max-height: 92vh; padding: 0; border: 0; border-radius: 16px; background: #10221b; color: #fff; box-shadow: 0 30px 100px rgba(0,0,0,.45); }
+    .shot-dialog::backdrop { background: rgba(7, 20, 15, .82); }
+    .dialog-bar { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 13px 18px; font-size: 13px; }
+    .dialog-close { border: 1px solid #527064; border-radius: 8px; padding: 5px 12px; background: transparent; color: #fff; cursor: pointer; }
+    .shot-dialog img { display: block; max-width: 100%; max-height: calc(92vh - 52px); margin: 0 auto; object-fit: contain; }
+
+    .delivery-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .delivery-card { display: flex; flex-direction: column; padding: 29px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
+    .delivery-card p { flex: 1; color: var(--muted); font-size: 14px; }
+    .delivery-link { color: var(--green); font-size: 13px; font-weight: 650; }
+    .delivery-link:hover { text-decoration: underline; }
+
+    .closing { padding: 20px 0 100px; }
+    .closing-inner { position: relative; overflow: hidden; padding: 60px; border-radius: 26px; background: var(--soft-lime); }
+    .closing-inner::after { content: ""; position: absolute; right: -50px; bottom: -150px; width: 360px; height: 360px; border: 55px solid rgba(23,107,80,.08); border-radius: 50%; }
+    .closing h2 { max-width: 660px; margin-bottom: 14px; }
+    .closing p { max-width: 610px; margin-bottom: 28px; color: #52665a; }
+    .closing .button-primary { position: relative; z-index: 1; }
+
+    .site-footer { border-top: 1px solid var(--line); padding: 30px 0; }
+    .footer-inner { display: flex; justify-content: space-between; gap: 24px; color: #718078; font-size: 12px; }
+    .footer-links { display: flex; gap: 20px; }
+    .footer-links a:hover { color: var(--green); }
+
+    @media (max-width: 960px) {
+      .nav-links a:not(.nav-doc) { display: none; }
+      .hero-grid { grid-template-columns: 1fr; gap: 50px; }
+      .hero { padding-top: 64px; }
+      .hero-lead { max-width: 680px; }
+      .journey { max-width: 620px; }
+      .capability-grid { grid-template-columns: repeat(2, 1fr); }
+      .scenario-grid { grid-template-columns: repeat(2, 1fr); }
+      .robot-grid { grid-template-columns: 1fr; gap: 45px; }
+      .delivery-grid { grid-template-columns: 1fr; }
+      .delivery-card { min-height: 210px; }
+    }
+
+    @media (max-width: 640px) {
+      .container { width: min(100% - 32px, 1160px); }
+      .section { padding: 72px 0; }
+      .nav { min-height: 66px; }
+      .brand { font-size: 19px; }
+      .nav-doc { padding: 7px 12px; font-size: 12px; }
+      .hero { padding: 50px 0 66px; }
+      .hero h1 { font-size: 43px; }
+      .hero-lead { font-size: 16px; }
+      .button { width: 100%; }
+      .hero-meta { display: grid; gap: 5px; }
+      .journey { padding: 21px; border-radius: 21px; }
+      .journey-node { grid-template-columns: 32px 1fr; gap: 11px; }
+      .journey-tag { display: none; }
+      .capability-grid, .scenario-grid, .screenshot-grid { grid-template-columns: 1fr; }
+      .capability { min-height: 0; padding: 25px; }
+      .cap-icon { margin-bottom: 18px; }
+      .scenario-number { margin-bottom: 18px; }
+      .handoff-card { padding: 24px 20px; }
+      .handoff-title { display: block; }
+      .handoff-title span { display: block; margin-top: 7px; }
+      .closing { padding-bottom: 70px; }
+      .closing-inner { padding: 38px 26px; }
+      .footer-inner { flex-direction: column; gap: 13px; }
+      .footer-links { flex-wrap: wrap; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav">
+      <a class="brand" href="#top" aria-label="Vocara 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M6 17h4l3-8 5 16 3-8h5" stroke="#c9f277" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        Vocara
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#capabilities">产品能力</a>
+        <a href="#scenarios">应用场景</a>
+        <a href="#robot">人机协同</a>
+        <a id="screenshots-nav" href="#screenshots" hidden>系统界面</a>
+        <a href="#delivery">交付方式</a>
+        <a class="nav-doc" href="https://github.com/vocara-sbc/vocara/blob/main/vocara/README.zh-CN.md" target="_blank" rel="noopener noreferrer">使用文档 <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <p class="eyebrow">呼叫中心 · 智能语音机器人</p>
+          <h1>让每一通来电，<br>得到<em>恰当的回应。</em></h1>
+          <p class="hero-lead">从客户来电、排队分配和坐席接待，到机器人主动应答与人工接续，Vocara 将每一次沟通连接到合适的人与流程。</p>
+          <div class="actions">
+            <a class="button button-primary" href="#capabilities">了解业务能力</a>
+            <a class="button button-secondary" href="#robot">查看人机协同</a>
+          </div>
+          <div class="hero-meta" aria-label="业务范围">
+            <span>来电统一接待</span>
+            <span>智能排队分配</span>
+            <span>人机顺畅转接</span>
+            <span>通话记录可查</span>
+          </div>
+        </div>
+
+        <div class="journey" aria-label="客户服务旅程示意">
+          <div class="journey-head">
+            <span>客户服务旅程</span>
+            <span class="journey-badge">全程协同</span>
+          </div>
+          <div class="journey-path">
+            <div class="journey-node">
+              <span class="journey-index">01</span>
+              <div><strong>客户来电</strong><small>根据接入号码和接待规则进入对应服务</small></div>
+              <span class="journey-tag">接入</span>
+            </div>
+            <div class="journey-line" aria-hidden="true"></div>
+            <div class="journey-node">
+              <span class="journey-index">02</span>
+              <div><strong>人工队列或机器人接待</strong><small>根据接入号和接待目标进入对应服务</small></div>
+              <span class="journey-tag">分流</span>
+            </div>
+            <div class="journey-line" aria-hidden="true"></div>
+            <div class="journey-node is-accent">
+              <span class="journey-index">03</span>
+              <div><strong>业务办理与沟通</strong><small>坐席接听，或由机器人按照话术流程回应</small></div>
+              <span class="journey-tag">服务</span>
+            </div>
+            <div class="journey-line" aria-hidden="true"></div>
+            <div class="journey-node">
+              <span class="journey-index">04</span>
+              <div><strong>需要时转入人工</strong><small>进入对应队列和技能组，保留来电服务连续性</small></div>
+              <span class="journey-tag">接续</span>
+            </div>
+          </div>
+          <p class="journey-foot">通话状态与坐席状态随接待、转接和挂机持续更新。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="capabilities">
+      <div class="container">
+        <p class="eyebrow">产品能力</p>
+        <h2>把来电接待的每一个环节连起来</h2>
+        <p class="section-intro">围绕客户沟通、坐席协作和业务管理，提供从接入、分配、接听到记录查询的完整工作方式。</p>
+        <div class="capability-grid">
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 13a8 8 0 0 1 16 0M6 13v4a2 2 0 0 0 2 2h1v-6H6zm12 0v4a2 2 0 0 1-2 2h-1v-6h3z"/><path d="M15 19v1a2 2 0 0 1-2 2h-2"/></svg></div>
+            <h3>统一来电接待</h3>
+            <p>按接入号和接待目标，将来电分配给人工队列或话术机器人，适应不同业务服务方式。</p>
+          </article>
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M7 4v6M17 14v6M4 17h16"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="17" r="2"/></svg></div>
+            <h3>智能排队与分配</h3>
+            <p>结合队列、技能组、坐席状态和优先级安排接听顺序，减少客户等待，让合适的坐席处理合适的问题。</p>
+          </article>
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="3" width="14" height="18" rx="3"/><path d="M9 7h6M9 11h6M9 15h3"/></svg></div>
+            <h3>坐席工作台</h3>
+            <p>提供签入、示闲、接听、挂断和静音等操作，来电弹屏与全局电话条帮助坐席及时了解并处理来电。</p>
+          </article>
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3a4 4 0 0 0-4 4v5a4 4 0 0 0 8 0V7a4 4 0 0 0-4-4z"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
+            <h3>机器人话术接待</h3>
+            <p>通过竖向话术树维护播报、客户回复分支和业务流程，支持真实电话预览，验证后再发布给正式接待使用。</p>
+          </article>
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg></div>
+            <h3>外呼任务与名单</h3>
+            <p>集中维护外呼任务、客户名单和机器人关联，统一管理任务使用的话术与机器人，便于开展外呼业务准备。</p>
+          </article>
+          <article class="capability">
+            <div class="cap-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 18V9m5 9V5m6 13v-7m5 7V7"/></svg></div>
+            <h3>通话记录与统计</h3>
+            <p>查询呼入呼出记录和实时通话，结合坐席、队列和线路统计复盘服务情况，为管理与服务改进提供依据。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="scenarios">
+      <div class="container">
+        <p class="eyebrow">应用场景</p>
+        <h2>适配不同的客户服务节奏</h2>
+        <p class="section-intro">从日常咨询到高峰分流，从标准化对谈到人工处理复杂问题，按业务需要组合人工与机器人接待。</p>
+        <div class="scenario-grid">
+          <article class="scenario">
+            <span class="scenario-number">01 / 客户咨询</span>
+            <h3>常见问题标准化回应</h3>
+            <p>将高频咨询整理为清晰的话术流程，由机器人完成信息告知和初步沟通。</p>
+          </article>
+          <article class="scenario">
+            <span class="scenario-number">02 / 高峰时段</span>
+            <h3>来电排队与有效分流</h3>
+            <p>结合接待规则、队列和技能组安排来电，缓解集中呼入时的人工接听压力。</p>
+          </article>
+          <article class="scenario">
+            <span class="scenario-number">03 / 服务接续</span>
+            <h3>复杂问题转交人工</h3>
+            <p>客户提出转人工诉求或流程进入指定节点时，转入相应人工队列继续服务。</p>
+          </article>
+          <article class="scenario">
+            <span class="scenario-number">04 / 外呼准备</span>
+            <h3>任务与名单统一管理</h3>
+            <p>按业务任务维护客户名单、关联机器人和话术，让外呼资料更有条理。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section robot-section" id="robot">
+      <div class="container robot-grid">
+        <div>
+          <p class="eyebrow">人机协同</p>
+          <h2>机器优先回应，<br>人工随时接续。</h2>
+          <p class="section-intro">机器人承担标准化沟通，坐席处理需要判断、协调和人工服务的问题。话术、机器人和接待规则都在同一管理端维护。</p>
+          <div class="robot-points">
+            <div class="robot-point">
+              <strong>话术流程清晰可见</strong>
+              <span>以自动排列的竖向话术树组织内容，在右侧完成节点和分支配置。</span>
+            </div>
+            <div class="robot-point">
+              <strong>先预览，再发布</strong>
+              <span>编辑过程中可以直接发起真实电话测试；正式接待使用已发布的流程版本。</span>
+            </div>
+            <div class="robot-point">
+              <strong>转人工不止一个入口</strong>
+              <span>既可以在指定业务节点转接，也可以通过全局转人工规则响应客户诉求。</span>
+            </div>
+            <div class="robot-point">
+              <strong>接待目标按业务配置</strong>
+              <span>接入号可以选择人工队列或机器人；机器人转接时直接选择目标队列和技能组。</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="handoff-card">
+          <div class="handoff-title">
+            <h3>从智能对话到人工服务</h3>
+            <span>顺畅接续</span>
+          </div>
+          <div class="handoff-steps">
+            <div class="handoff-step">
+              <span class="step-number">01</span>
+              <div><strong>客户表达需求</strong><p>按照当前话术节点进行回复，或直接提出“转人工”。</p></div>
+            </div>
+            <div class="handoff-step">
+              <span class="step-number">02</span>
+              <div><strong>流程判断下一步</strong><p>命中业务分支、全局转人工规则或指定转接节点后结束机器人接待。</p></div>
+            </div>
+            <div class="handoff-step">
+              <span class="step-number">03</span>
+              <div><strong>进入对应人工队列</strong><p>按队列和技能组寻找合适坐席，沿用现有排队与分配机制。</p></div>
+            </div>
+            <div class="handoff-step">
+              <span class="step-number">04</span>
+              <div><strong>坐席接听并继续沟通</strong><p>通过电话条和来电弹屏处理通话，完成后续服务与记录。</p></div>
+            </div>
+          </div>
+          <p class="handoff-note">全局转人工可配置常用说法和识别纠错规则。实际识别效果受客户表达、语音环境和识别服务影响，需要结合真实通话持续优化。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="screenshots" hidden>
+      <div class="container">
+        <p class="eyebrow">系统界面</p>
+        <h2>把复杂配置留在后台，<br>把清晰操作交给用户</h2>
+        <p class="section-intro">管理端、话术编辑和坐席工作台围绕日常使用组织，让配置、接听和查询更加直观。</p>
+        <div class="screenshot-grid" id="screenshot-grid"></div>
+        <p class="screenshot-note">点击截图可查看大图。截图中的账号、分机号码、客户资料、工单内容和通话标识已作脱敏处理。</p>
+      </div>
+    </section>
+
+    <section class="section" id="delivery">
+      <div class="container">
+        <p class="eyebrow">交付与使用</p>
+        <h2>根据业务阶段安排上线</h2>
+        <p class="section-intro">从流程验证到正式服务，可按现场条件选择部署和交付方式；语音识别、语音合成及通信线路按实际环境接入。</p>
+        <div class="delivery-grid">
+          <article class="delivery-card">
+            <h3>流程验证与联调</h3>
+            <p>先配置机器人和话术，通过真实电话预览验证播报、客户回复、流程分支和转人工，再逐步扩大使用范围。</p>
+            <a class="delivery-link" href="https://github.com/vocara-sbc/vocara/blob/main/vocara/README.zh-CN.md" target="_blank" rel="noopener noreferrer">查看使用说明 →</a>
+          </article>
+          <article class="delivery-card">
+            <h3>企业内部部署</h3>
+            <p>按企业现有通信线路、坐席规模和数据管理要求部署服务，配置接入号、队列、技能组、分机及授权。</p>
+            <a class="delivery-link" href="https://github.com/vocara-sbc/vocara/blob/main/vocara/deploy/README.md" target="_blank" rel="noopener noreferrer">查看交付说明 →</a>
+          </article>
+          <article class="delivery-card">
+            <h3>集中部署与运维</h3>
+            <p>支持集中化集群部署和统一运维配置，便于按服务规模管理资源、日志、运行状态及后续扩展。</p>
+            <a class="delivery-link" href="https://github.com/vocara-sbc/vocara/blob/main/vocara/deploy/k8s/README.md" target="_blank" rel="noopener noreferrer">查看部署指南 →</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing">
+      <div class="container closing-inner">
+        <h2>让客户的每一句话，都进入合适的下一步。</h2>
+        <p>从排队接听到机器人对话，再到人工坐席接续，Vocara 将客户沟通组织成连续、可管理的服务过程。</p>
+        <a class="button button-primary" href="https://github.com/vocara-sbc/vocara/blob/main/vocara/README.zh-CN.md" target="_blank" rel="noopener noreferrer">阅读产品使用文档 <span aria-hidden="true">&nbsp;↗</span></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Vocara · 呼叫中心与智能机器人</span>
+      <div class="footer-links">
+        <a href="https://github.com/vocara-sbc/vocara/blob/main/vocara/README.zh-CN.md" target="_blank" rel="noopener noreferrer">中文文档</a>
+        <a href="https://github.com/vocara-sbc/vocara" target="_blank" rel="noopener noreferrer">项目仓库</a>
+        <a href="#top">返回顶部 ↑</a>
+      </div>
+    </div>
+  </footer>
+
+  <dialog class="shot-dialog" id="shot-dialog" aria-label="系统截图大图">
+    <div class="dialog-bar">
+      <span id="dialog-title"></span>
+      <button class="dialog-close" id="dialog-close" type="button">关闭</button>
+    </div>
+    <img id="dialog-image" alt="">
+  </dialog>
+
+  <script>
+    (() => {
+      const screenshots = [
+        { file: 'screenshots/admin.png', title: '业务概览', alt: 'Vocara 管理后台业务概览截图' },
+        { file: 'screenshots/agent.png', title: '坐席工作台', alt: 'Vocara 坐席工作台与通话处理界面截图' },
+        { file: 'screenshots/ringing.png', title: '来电振铃', alt: 'Vocara 坐席来电振铃与接听界面截图' },
+        { file: 'screenshots/talking.png', title: '通话处理', alt: 'Vocara 坐席接通客户电话并处理业务的界面截图' },
+        { file: 'screenshots/flow.png', title: '话术流程编辑', alt: 'Vocara 竖向话术树和节点配置界面截图' },
+        { file: 'screenshots/outbound.png', title: '外呼任务管理', alt: 'Vocara 外呼任务和名单管理界面截图' }
+      ];
+
+      const section = document.getElementById('screenshots');
+      const navLink = document.getElementById('screenshots-nav');
+      const grid = document.getElementById('screenshot-grid');
+      const dialog = document.getElementById('shot-dialog');
+      const dialogImage = document.getElementById('dialog-image');
+      const dialogTitle = document.getElementById('dialog-title');
+      const dialogClose = document.getElementById('dialog-close');
+
+      const openImage = (item) => {
+        dialogImage.src = item.file;
+        dialogImage.alt = item.alt;
+        dialogTitle.textContent = item.title;
+        dialog.showModal();
+      };
+
+      screenshots.forEach((item) => {
+        const figure = document.createElement('figure');
+        figure.className = 'shot';
+        figure.hidden = true;
+
+        const button = document.createElement('button');
+        button.className = 'shot-button';
+        button.type = 'button';
+        button.setAttribute('aria-label', `放大查看：${item.title}`);
+        button.addEventListener('click', () => openImage(item));
+
+        const image = document.createElement('img');
+        image.alt = item.alt;
+        image.decoding = 'async';
+        image.addEventListener('load', () => {
+          figure.hidden = false;
+          section.hidden = false;
+          navLink.hidden = false;
+        });
+        image.addEventListener('error', () => {
+          figure.remove();
+        });
+        image.src = item.file;
+        button.appendChild(image);
+
+        const caption = document.createElement('figcaption');
+        const title = document.createElement('span');
+        title.className = 'shot-title';
+        title.textContent = item.title;
+        const expand = document.createElement('span');
+        expand.className = 'shot-expand';
+        expand.textContent = '点击放大';
+        caption.append(title, expand);
+
+        figure.append(button, caption);
+        grid.appendChild(figure);
+      });
+
+      dialogClose.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) dialog.close();
+      });
+      dialog.addEventListener('close', () => {
+        dialogImage.src = '';
+      });
+    })();
+  </script>
+</body>
+</html>

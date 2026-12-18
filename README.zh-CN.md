@@ -174,6 +174,7 @@ kubectl apply -f ingress.yaml
 | 文档 | 内容 |
 | --- | --- |
 | [English README](README.md) | English overview and distribution guide |
+| [产品介绍站](https://vocara-sbc.github.io/vocara/) | GitHub Pages 产品单页，源码位于 `website/` |
 | [交付包说明](deploy/README.md) | `dist/` 目录和单机使用方式 |
 | [Kubernetes 部署说明](deploy/k8s/README.md) | 集群部署顺序、配置、检查和资源说明 |
 | [核心模块中文说明](../core/README.zh-CN.md) | callctrl、robot 语音核心、构建和镜像 |
